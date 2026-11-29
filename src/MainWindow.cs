@@ -18,11 +18,16 @@ namespace Minibar
         readonly Settings st;
         readonly List<AppInfo> apps = Catalog.All.Select(d => new AppInfo(d)).ToList();
         readonly float s;
-        readonly string[] pages = { "Apps", "Updates", "Displays", "Settings" };
+        readonly string[] pages = { "Apps", "Updates", "Displays", "Memory", "Settings" };
         readonly List<Panel> pagePanels = new List<Panel>();
         readonly Font fBody, fSmall, fTitle, fNav, fH2, fNavIcon;
-        readonly string[] navGlyphs = { Theme.GApps, "\uE895", "\uE7F4", Theme.GSettings };   // Sync, TVMonitor
-        const int DisplaysPage = 2;
+        readonly string[] navGlyphs = { Theme.GApps, "\uE895", "\uE7F4", "\uE950", Theme.GSettings };   // Sync, TVMonitor, Component (a chip)
+        const int DisplaysPage = 2, MemoryPage = 3;
+        MemoryService msvc;
+        MemoryList mlist;
+        Label memSub;
+        Timer memTimer;
+        bool testNoMemory;
         DisplayService dsvc;
         DisplayList dlist;
         Label dispSub;
@@ -88,6 +93,7 @@ namespace Minibar
             BuildApps();
             BuildUpdates();
             BuildDisplays();
+            BuildMemory();
             BuildSettings();
             BuildSide();
             ShowPage(0);
@@ -144,6 +150,7 @@ namespace Minibar
             var fizz = apps.FirstOrDefault(a => a.Def.Name == "Fizz");
             if (fizz != null && fizz.Found) Apps.CheckFizz(fizz);
             Rescan();
+            MemoryTimer();
             if (page == DisplaysPage) RefreshDisplays();   // brightness may have changed with the monitor's buttons or Fn keys
         }
 
@@ -152,13 +159,13 @@ namespace Minibar
             base.OnKeyDown(e);
             if (e.KeyCode == Keys.Escape) { Close(); e.Handled = true; }
             else if (e.KeyCode == Keys.F5) { LookAgain(); e.Handled = true; }
-            else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D4) { ShowPage(e.KeyCode - Keys.D1); e.Handled = true; }
+            else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D5) { ShowPage(e.KeyCode - Keys.D1); e.Handled = true; }
         }
 
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            MinimumSize = SizeFromClientSize(new Size(S(780), S(560)));   // 560: room for the 4th nav item above the side blocks
+            MinimumSize = SizeFromClientSize(new Size(S(780), S(600)));   // 600: room for the 5th nav item above the side blocks
             var r = st.Window;
             if (r.IsEmpty) return;
             bool max = r.Width < 0;
@@ -188,6 +195,8 @@ namespace Minibar
             timer?.Stop();
             dispDebounce?.Stop();
             dsvc?.Dispose();
+            memTimer?.Stop();
+            msvc?.Dispose();
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             st.Window = WindowState == FormWindowState.Maximized ? new Rectangle(b.Location, new Size(-b.Width, -b.Height)) : b;
@@ -200,7 +209,10 @@ namespace Minibar
             if (WindowState == FormWindowState.Minimized && st.MinimizeToTray && Visible) HideToTray();
             RefreshSide(true);
             Invalidate();
+            MemoryTimer();
         }
+
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); MemoryTimer(); }
 
         // ------------------------------------------------------------ minimize to tray (optional; the icon only exists while hidden)
         void HideToTray()
@@ -327,6 +339,60 @@ namespace Minibar
             var all = dlist.Displays;
             if (all.Count == 0) { dispSub.Text = dlist.Loading ? "Looking for displays…" : "No displays found"; return; }
             dispSub.Text = all.Count + (all.Count == 1 ? " display" : " displays") + "  ·  brightness changes apply right away";
+        }
+
+        // ------------------------------------------------------------ Memory: RAM in use + the apps using the most (read only while the page shows)
+        void BuildMemory()
+        {
+            var p = NewPage("Memory", "The apps using the most memory. Updates every few seconds while this page is open.", out memSub);
+            mlist = new MemoryList(s) { Location = new Point(0, S(70)), Size = new Size(p.Width, p.Height - S(70)), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            p.Controls.Add(mlist);
+            msvc = new MemoryService(Ui) { IconSize = S(28) };
+            msvc.Sampled += snap => { if (!testNoMemory) mlist.SetSnapshot(snap); };
+            mlist.CloseClicked += CloseApp;
+            mlist.ForceClicked += ForceCloseApp;
+            memTimer = new Timer { Interval = 2500 };
+            memTimer.Tick += (o, e) => msvc.Request();
+        }
+
+        // reads only while the Memory page is on screen: nothing at all otherwise
+        void MemoryTimer()
+        {
+            if (memTimer == null) return;
+            bool on = page == MemoryPage && Visible && WindowState != FormWindowState.Minimized && !testNoMemory;
+            if (on && !memTimer.Enabled) { memTimer.Start(); msvc.Request(); }
+            else if (!on && memTimer.Enabled) memTimer.Stop();
+        }
+
+        void CloseApp(MemApp a)
+        {
+            var now = mlist.StepOf(a);
+            if (now == CloseStep.Closing || now == CloseStep.Forcing) return;
+            mlist.SetStep(a, CloseStep.Closing);
+            Task.Run(() =>
+            {
+                int left;
+                try { left = MemoryService.AskToClose(a); } catch (Exception ex) { Log.Crash(ex); left = -1; }
+                Ui(() =>
+                {
+                    // still there after a few seconds (it asked to save, or it only hid in the tray): offer Force close
+                    mlist.SetStep(a, left == 0 ? CloseStep.None : left > 0 ? CloseStep.StillRunning : CloseStep.Failed);
+                    msvc.Request();
+                });
+            });
+        }
+
+        void ForceCloseApp(MemApp a)
+        {
+            using (var dlg = new DarkConfirm("Force close " + a.Name + "?", a.Name + " didn't close when asked. Force close ends it right away.\n\nAnything not saved in it will be lost.", "Force close", s))
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            mlist.SetStep(a, CloseStep.Forcing);
+            Task.Run(() =>
+            {
+                int left;
+                try { left = MemoryService.ForceClose(a); } catch (Exception ex) { Log.Crash(ex); left = -1; }
+                Ui(() => { mlist.SetStep(a, left == 0 ? CloseStep.None : CloseStep.Failed); msvc.Request(); });
+            });
         }
 
         void BuildSettings()
@@ -1176,6 +1242,7 @@ namespace Minibar
             for (int k = 0; k < pagePanels.Count; k++) pagePanels[k].Visible = k == i;
             if (i == 1) { RefreshBackups(); UpdateCheckedText(); }
             if (i == DisplaysPage && dispStale) RefreshDisplays();
+            MemoryTimer();
             Invalidate();
         }
 
@@ -1272,6 +1339,9 @@ namespace Minibar
 
         public AppList ListForTest => list;
         public DisplayList DisplaysForTest => dlist;
+        public MemoryList MemoryForTest => mlist;
+        // made-up memory for the renders: the real readings stop
+        public void SetMemoryForTest(MemSnapshot snap) { testNoMemory = true; MemoryTimer(); mlist.SetSnapshot(snap); }
         // made-up displays for the renders: results from the real scan are ignored from now on
         public void SetDisplaysForTest(List<DisplayInfo> list) { dispGen = -1; dispStale = false; dlist.SetDisplays(list); DisplaysSub(); }
         public AppInfo SelfForTest => self;

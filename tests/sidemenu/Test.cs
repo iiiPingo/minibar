@@ -42,6 +42,7 @@ static class SideTest
                 Displays();
                 Window();
                 Themes();
+                Memory();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -75,6 +76,140 @@ static class SideTest
         var s = Settings.Load();
         Apps.Locate(a, s, old);
         Ok(a.Exe == null || !Apps.IsOldCopy(a.Exe), "Locate ignores a running .old path", a.Exe ?? "");
+    }
+
+    // ---------------------------------------------------------------- 2.2.0: Memory page (nothing is closed here)
+    static ProcSample P(int pid, string image, string name, long mb, string path = null, int session = 1, bool same = true, string product = null) =>
+        new ProcSample { Pid = pid, Image = image, Name = name, Private = mb * 1024 * 1024, Path = path ?? @"C:\Program Files\" + name + @"\" + image, Session = session, SameUser = same, Created = 1000 + pid, Product = product };
+
+    static MemSnapshot FakeMemory()
+    {
+        long G = 1024L * 1024 * 1024;
+        var ps = new List<ProcSample>();
+        for (int i = 0; i < 14; i++) ps.Add(P(100 + i, "brave.exe", "Brave Browser", 180 + i * 20));
+        ps.Add(P(200, "Code.exe", "Visual Studio Code", 640)); ps.Add(P(201, "Code.exe", "Visual Studio Code", 420));
+        ps.Add(P(210, "Discord.exe", "Discord", 380)); ps.Add(P(211, "Discord.exe", "Discord", 210));
+        ps.Add(P(220, "Spotify.exe", "Spotify", 310));
+        ps.Add(P(230, "steam.exe", "Steam", 160)); ps.Add(P(231, "steamwebhelper.exe", "Steam Client WebHelper", 290));
+        ps.Add(P(240, "Photoshop.exe", "Adobe Photoshop 2026 with an extremely long product name for testing", 1450));
+        ps.Add(P(250, "Pour.exe", "Pour", 95, product: "Pour")); ps.Add(P(251, "Juice.exe", "Juice", 48, product: "Juice"));
+        ps.Add(P(260, "Notion.exe", "Notion", 260)); ps.Add(P(261, "obs64.exe", "OBS Studio", 230));
+        var top = MemMath.Top(MemMath.Group(ps, MemoryService.DrinkOf));
+        foreach (var a in top) if (a.Drink != null) a.Icon = Native.BuiltInIcon(a.Drink, 28);
+        return new MemSnapshot { Total = 32 * G - G / 5, Used = (long)(18.4 * G), Top = top };
+    }
+
+    static void Memory()
+    {
+        string win = @"C:\Windows", me = @"C:\Apps\Minibar\Minibar.exe";
+        bool Ex(ProcSample p) => MemMath.Excluded(p, 1, 9999, me, win);
+
+        // grouping and sorting
+        var ps = new List<ProcSample> { P(1, "brave.exe", "Brave Browser", 300), P(2, "brave.exe", "Brave Browser", 200), P(3, "brave.exe", "Brave Browser", 100),
+            P(4, "Code.exe", "Visual Studio Code", 500), P(5, "a.exe", "Zed", 50), P(6, "b.exe", "Alpha", 50), P(7, "x.exe", "", 10, @"C:\Tools\x.exe") };
+        var g = MemMath.Group(ps);
+        var brave = g.Find(a => a.Name == "Brave Browser");
+        Ok(brave != null && brave.Pids.Count == 3 && brave.Bytes == 600L * 1024 * 1024 && g.Count(a => a.Name == "Brave Browser") == 1, "all Brave processes add up to one row (600 MB, 3 processes)");
+        Ok(g[0].Name == "Brave Browser" && g[1].Name == "Visual Studio Code", "sorted by memory, biggest first");
+        Ok(g.FindIndex(a => a.Name == "Alpha") < g.FindIndex(a => a.Name == "Zed"), "same memory: sorted by name, so the order never flips");
+        Ok(g.Exists(a => a.Name == "x"), "no description: the exe's name is shown");
+        Ok(MemMath.Group(new[] { P(1, "chrome.exe", "Google Chrome", 10), P(2, "CHROME.EXE", "google chrome", 10) }).Count == 1, "names match case-insensitively");
+        var many = new List<ProcSample>(); for (int i = 0; i < 25; i++) many.Add(P(10 + i, "app" + i + ".exe", "App " + i, 100 + i));
+        var top = MemMath.Top(MemMath.Group(many));
+        Ok(top.Count == 10 && top[0].Name == "App 24" && top[9].Name == "App 15", "top 10 only, the 10 biggest");
+        Ok(MemMath.Group(new[] { P(1, "Juice.exe", "Juice", 40, product: "Juice") }, MemoryService.DrinkOf)[0].Drink == "Juice"
+           && MemMath.Group(new[] { P(1, "j.exe", "Juice clone", 40, product: "Juicer") }, MemoryService.DrinkOf)[0].Drink == null, "drink apps are known by their ProductName (they close with --exit)");
+        var neg = MemMath.Group(new[] { P(1, "a.exe", "A", 10) });
+        Ok(MemMath.Group(new[] { new ProcSample { Pid = 1, Image = "a.exe", Name = "A", Private = -5, Path = @"C:\a.exe", Session = 1, SameUser = true } })[0].Bytes == 0, "a bad negative reading counts as 0");
+
+        // what is never listed (so never closed)
+        Ok(!Ex(P(50, "brave.exe", "Brave Browser", 100)), "a normal app of this user is listed");
+        Ok(Ex(P(50, "explorer.exe", "Windows Explorer", 100, @"C:\Windows\explorer.exe")), "Explorer is left out");
+        Ok(Ex(P(50, "svchost.exe", "Host", 100, @"C:\Windows\System32\svchost.exe")) && Ex(P(50, "csrss.exe", "x", 1, @"C:\Windows\System32\csrss.exe")) && Ex(P(50, "dwm.exe", "x", 1, @"C:\Windows\System32\dwm.exe")),
+           "Windows processes are left out (svchost, csrss, dwm)");
+        Ok(Ex(P(50, "anything.exe", "x", 1, @"C:\Windows\System32\anything.exe")) && Ex(P(50, "a.exe", "x", 1, @"c:\windows\SysWOW64\a.exe")), "anything inside the Windows folder is left out (any case)");
+        Ok(!Ex(P(50, "a.exe", "x", 1, @"C:\WindowsApps2\a.exe")) && !Ex(P(50, "a.exe", "x", 1, @"C:\Windows.old.apps\a.exe")), "only the Windows folder itself, not folders that start the same");
+        Ok(Ex(P(50, "svc.exe", "x", 1, session: 0)), "services (session 0) are left out");
+        Ok(Ex(P(50, "a.exe", "x", 1, session: 2)), "processes in another user's session are left out");
+        Ok(Ex(P(50, "a.exe", "x", 1, same: false)), "processes of another user (or SYSTEM) in this session are left out");
+        Ok(Ex(new ProcSample { Pid = 50, Image = "a.exe", Session = 1, SameUser = true, Path = null }), "a process Minibar can't look at is left out");
+        Ok(Ex(P(9999, "Minibar.exe", "Minibar", 60)) && Ex(P(51, "Minibar (1).exe", "Minibar", 60, me)) && Ex(P(52, "mb.exe", "Minibar", 60, @"D:\x\mb.exe", product: "Minibar")),
+           "Minibar itself is left out (its pid, its exe, any renamed copy)");
+        Ok(Ex(P(50, "MsMpEng.exe", "Defender", 1, @"C:\ProgramData\Microsoft\Windows Defender\Platform\MsMpEng.exe")) && Ex(P(50, "avp.exe", "Kaspersky", 1))
+           && Ex(P(50, "ui.exe", "x", 1, @"C:\Program Files\Malwarebytes\Anti-Malware\ui.exe")) && Ex(P(50, "x.exe", "x", 1, @"C:\Program Files\Bitdefender\x.exe")),
+           "security software is left out (by name and by its folder)");
+        Ok(Ex(P(50, "SearchHost.exe", "x", 1, @"C:\Program Files\WindowsApps\MicrosoftWindows.Client.CBS_1000\SearchHost.exe"))
+           && Ex(P(50, "y.exe", "x", 1, @"C:\Program Files\WindowsApps\MicrosoftWindows.Client.WebExperience_1\y.exe")), "Windows' own Store parts (Start, Search, Widgets) are left out");
+        Ok(!Ex(P(50, "Spotify.exe", "Spotify", 1, @"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1\Spotify.exe")), "Store apps of other makers are listed");
+        Ok(Ex(P(4, "System", "System", 1)) && Ex(P(0, "Idle", "Idle", 1)), "System and Idle are left out");
+
+        // rows don't jump while the mouse is over the list
+        List<MemApp> L(params (string n, long mb)[] x) => MemMath.Sort(x.Select(i => new MemApp { Key = i.n.ToLowerInvariant(), Name = i.n, Bytes = i.mb }));
+        var before = L(("A", 300), ("B", 200), ("C", 100));
+        var after = L(("C", 900), ("A", 300), ("D", 250));
+        var held = MemMath.Merge(before, after, true);
+        Ok(string.Join(",", held.Select(a => a.Name)) == "A,B,C", "mouse over the list: rows keep their places (A, B, C)");
+        Ok(held[2].Bytes == 900 && !held[2].Gone, "...but the numbers still update (C now 900)");
+        Ok(held[1].Gone && held[1].Name == "B", "...an app that closed stays as a dimmed 'Closed' row");
+        Ok(!held.Exists(a => a.Name == "D"), "...and a new app waits until the mouse leaves");
+        var free = MemMath.Merge(before, after, false);
+        Ok(string.Join(",", free.Select(a => a.Name)) == "C,A,D", "mouse away: the fresh order goes in");
+        Ok(MemMath.Merge(new List<MemApp>(), after, true).Count == 3, "nothing shown yet: the first reading shows even with the mouse over it");
+
+        // text
+        long MB = 1024 * 1024, GB = 1024 * MB;
+        Ok(MemMath.Size(850 * MB) == "850 MB" && MemMath.Size(1536 * MB) == "1.5 GB" && MemMath.Size(0) == "0 MB" && MemMath.Size(-3) == "0 MB", "sizes: 850 MB, 1.5 GB, 0 MB");
+        Ok(MemMath.Size(999 * MB) == "999 MB" && MemMath.Size(1000 * MB) == "1.0 GB" && MemMath.Size(128 * GB) == "128 GB", "sizes switch to GB at 1000 MB (no '1000 MB'), big ones without a decimal");
+        Ok(MemMath.Usage((long)(11.2 * GB), (long)(31.8 * GB)) == "11.2 GB of 31.8 GB", "top card: '11.2 GB of 31.8 GB'");
+        Ok(MemMath.Percent(1, 3) == 33 && MemMath.Percent(5, 0) == 0 && MemMath.Percent(10, 5) == 100, "percent: rounded, never past 0-100");
+
+        // the real reading on this PC (read only)
+        var real = MemNative.Processes();
+        Ok(real.Count > 20 && real.Exists(p => p.Pid == System.Diagnostics.Process.GetCurrentProcess().Id && p.Private > 0), "this PC: every process with its private memory (" + real.Count + " processes)");
+        Ok(MemNative.Status(out long tot, out long used) && tot > 0 && used > 0 && used < tot, "this PC: RAM in use " + MemMath.Usage(used, tot));
+        using (var cur = System.Diagnostics.Process.GetCurrentProcess())
+        {
+            long c = real.Find(p => p.Pid == cur.Id).Created;
+            Ok(MemNative.IsSame(cur.Id, c) && !MemNative.IsSame(cur.Id, c + 1) && MemNative.Alive(cur.Id, c), "a pid is only trusted with its start time (a reused pid is never closed)");
+            Ok(MemNative.SameUser(cur.Id), "this process is seen as the signed-in user's");
+        }
+        var svc = new MemoryService(a => a());
+        var snap = (MemSnapshot)typeof(MemoryService).GetMethod("Sample", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(svc, null);
+        Ok(snap.Top.Count > 0 && snap.Top.Count <= 10, "this PC: a full reading gives up to 10 apps (" + string.Join(", ", snap.Top.Select(a => a.Name + " " + MemMath.Size(a.Bytes))) + ")");
+        Ok(!snap.Top.Exists(a => a.Path != null && (a.Path.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase))), "this PC: nothing from the Windows folder is listed");
+        Ok(!snap.Top.Exists(a => a.Pids.Contains(System.Diagnostics.Process.GetCurrentProcess().Id)), "this PC: the test itself (as Minibar) isn't listed");
+
+        // the page: shows the made-up reading, holds rows while the mouse is in
+        var rig = Make();
+        var w = rig.W;
+        try
+        {
+            w.ShowPageForTest(3);
+            w.SetMemoryForTest(FakeMemory());
+            Application.DoEvents();
+            var ml = w.MemoryForTest;
+            Ok(ml.Rows.Count == 10 && ml.Rows[0].Name.StartsWith("Brave"), "Memory page: 10 rows, Brave (14 processes) on top");
+            ml.HoldForTest(true);
+            var fm = FakeMemory(); fm.Top.Reverse();
+            ml.SetSnapshot(fm);
+            Ok(ml.Rows[0].Name.StartsWith("Brave"), "Memory page: a new reading while the mouse is over it moves no row");
+            ml.HoldForTest(false);
+            Ok(ml.Rows[0].Name == fm.Top[0].Name, "Memory page: the mouse leaves, the new order shows");
+            var timer = (Timer)typeof(MainWindow).GetField("memTimer", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
+            Ok(!timer.Enabled, "made-up readings: the real timer is off");
+            typeof(MainWindow).GetField("testNoMemory", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(w, false);
+            w.ShowPageForTest(3);
+            Ok(timer.Enabled, "Memory page open: it reads every few seconds");
+            w.ShowPageForTest(0);
+            Ok(!timer.Enabled, "another page: no reading at all");
+            w.ShowPageForTest(3); w.WindowState = FormWindowState.Minimized; Application.DoEvents();
+            Ok(!timer.Enabled, "minimized: no reading at all");
+            w.WindowState = FormWindowState.Normal; Application.DoEvents();
+            Ok(timer.Enabled, "restored on the Memory page: reading again");
+            w.ShowPageForTest(0);
+        }
+        catch (Exception ex) { Ok(false, "memory page tests crashed", ex.ToString()); }
+        finally { w.Dispose(); SideMenu.RunningHook = null; SideMenu.RefillPathHook = null; }
     }
 
     // ---------------------------------------------------------------- 2.1.0: Displays page (read-only: brightness is never changed here)
@@ -258,7 +393,7 @@ static class SideTest
         // layout: nothing overlaps at any height or DPI, the update card always shows, Devices gives way first
         bool allOk = true; string why = "";
         foreach (float sc in new[] { 1f, 1.25f, 1.5f, 2f })
-            for (int h = 560; h <= 1100; h += 7)
+            for (int h = 600; h <= 1100; h += 7)
                 for (int n = 0; n <= 6; n++)
                     foreach (bool rf in new[] { false, true })
                         foreach (bool btn in new[] { false, true })
@@ -270,13 +405,13 @@ static class SideTest
                             if (e != null) { allOk = false; why = "s=" + sc + " h=" + h + " n=" + n + " refill=" + rf + " btn=" + btn + ": " + e; }
                         }
         Ok(allOk, "no block overlaps another, the nav or the version at any height from the smallest window up (DPI 100-200%)", why);
-        var small = SideMenu.Arrange(560, 1, 4, true, true);   // 560 = the smallest window since the Displays nav item
+        var small = SideMenu.Arrange(600, 1, 4, true, true);   // 600 = the smallest window since the Memory nav item
         Ok(small.RefillTop >= 0 && small.DevicesShown >= 1 && small.DevicesShown < 4, "smallest window, everything on: Refill stays, Devices shrinks (" + small.DevicesShown + " shown)");
         var tall = SideMenu.Arrange(900, 1, 6, true, true);
         Ok(tall.DevicesShown == 4, "tall window: up to 4 devices");
         var mid = SideMenu.Arrange(660, 1, 4, true, true);
         Ok(mid.DevicesShown >= 1, "default window size: " + mid.DevicesShown + " devices beside Refill and the update card");
-        var noRefill = SideMenu.Arrange(560, 1, 4, false, true);
+        var noRefill = SideMenu.Arrange(600, 1, 4, false, true);
         Ok(noRefill.RefillTop < 0 && noRefill.DevicesShown > small.DevicesShown, "without Refill the devices get its room");
         var none = SideMenu.Arrange(660, 1, 0, false, false);
         Ok(none.DevicesTop < 0 && none.RefillTop < 0 && none.DividerY < 0, "nothing to show: only the card");
@@ -579,7 +714,7 @@ static class SideTest
                 Ok(Near(bmp.GetPixel(navPt.X, navPt.Y), dNav, 0) && Near(bmp.GetPixel(pagePt.X, pagePt.Y), dPage, 0)
                    && Near(bmp.GetPixel(navPt.X, 0), dTopNav, 0) && Near(bmp.GetPixel(pagePt.X, 0), dTopPage, 0), "back to Dark: exactly as before (no hairline)");
             Ok(side.All(b => b.BackColor.ToArgb() == Palette.Dark.Nav.ToArgb()), "side buttons back on the dark side menu");
-            foreach (int pg in new[] { 0, 1, 2, 3 })
+            foreach (int pg in new[] { 0, 1, 2, 3, 4 })
                 foreach (var m in new[] { ThemeMode.Light, ThemeMode.Oled, ThemeMode.Dark })
                 { w.ShowPageForTest(pg); w.ApplyTheme(m); Application.DoEvents(); using (Snap(w)) { } }
             Ok(true, "every page draws in every theme");
@@ -675,12 +810,16 @@ static class SideTest
         w.SetDisplaysForTest(FakeDisplays());
         Shot("7-displays", normalH, true);
         Shot("8-displays-smallest", minH, true);
+        w.ShowPageForTest(3);
+        w.SetMemoryForTest(FakeMemory());
+        Shot("10-memory", normalH, true);
+        Shot("10-memory-smallest", minH, true);
         // every page in every theme
         foreach (var m in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
         {
             w.ApplyTheme(m);
-            string[] names = { "apps", "updates", "displays", "settings" };
-            for (int pg = 0; pg < 4; pg++) { w.ShowPageForTest(pg); Shot("9-" + Theme.ModeName(m) + "-" + (pg + 1) + "-" + names[pg], normalH, true); }
+            string[] names = { "apps", "updates", "displays", "memory", "settings" };
+            for (int pg = 0; pg < 5; pg++) { w.ShowPageForTest(pg); Shot("9-" + Theme.ModeName(m) + "-" + (pg + 1) + "-" + names[pg], normalH, true); }
         }
         w.ApplyTheme(ThemeMode.Dark);
         w.ShowPageForTest(0);
