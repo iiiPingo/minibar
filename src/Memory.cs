@@ -143,6 +143,21 @@ namespace Minibar
         public static int Percent(long used, long total) => total <= 0 ? 0 : (int)Math.Max(0, Math.Min(100, Math.Round(used * 100.0 / total)));
 
         public static string Usage(long used, long total) => Size(used) + " of " + Size(total);
+
+        public const long LittleFreed = 100L * 1024 * 1024;   // under 100 MB counts as "little"
+
+        // the honest result of Clean RAM, from "in use" measured before and after
+        public static string CleanResult(long before, long after)
+        {
+            long freed = before - after;
+            string change = "In use " + Size(before) + " → " + Size(after) + ".";
+            if (freed <= 0) return "Nothing was freed. " + change + " Windows was already using memory well.";
+            if (freed < LittleFreed) return "Only " + Size(freed) + " was freed. " + change + " Windows was already using memory well.";
+            return "Freed " + Size(freed) + ". " + change;
+        }
+
+        public const string CleanCancelled = "Clean RAM was cancelled. Nothing was changed.";
+        public const string CleanFailed = "Clean RAM couldn't run. Nothing was changed.";
     }
 
     sealed class MemSnapshot
@@ -479,6 +494,89 @@ namespace Minibar
         {
             stop = true;
             wake.Set();
+        }
+    }
+}
+
+namespace Minibar
+{
+    // Clean RAM. Minibar itself stays non-admin: the button starts "Minibar.exe --mb-clean-ram" elevated (runas),
+    // which does only this, opens no window and exits. It takes no other input. Anything that says no is skipped.
+    static class RamCleaner
+    {
+        public const string Switch = "--mb-clean-ram";
+
+        // exactly the switch and nothing else (anything more = not the helper's call; it does nothing)
+        public static bool IsHelper(string[] args) => args != null && args.Length >= 1 && args[0] == Switch;
+        public static bool ValidHelperArgs(string[] args) => args != null && args.Length == 1 && args[0] == Switch;
+
+        [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int cls, ref int info, int len);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetSystemFileCacheSize(IntPtr min, IntPtr max, int flags);
+        [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, int access, out IntPtr tok);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string sys, string name, out long luid);
+        [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr tok, bool all, ref TokPriv np, int len, IntPtr prev, IntPtr retLen);
+        [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr h);
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)] struct TokPriv { public int Count; public long Luid; public int Attr; }
+
+        const int SystemMemoryListInformation = 80;
+        const int MemoryEmptyWorkingSets = 2, MemoryFlushModifiedList = 3, MemoryPurgeStandbyList = 4;
+
+        static bool Enable(string name)
+        {
+            try
+            {
+                if (!OpenProcessToken(GetCurrentProcess(), 0x0020 | 0x0008 /* ADJUST_PRIVILEGES | QUERY */, out IntPtr tok)) return false;
+                try
+                {
+                    if (!LookupPrivilegeValue(null, name, out long luid)) return false;
+                    var tp = new TokPriv { Count = 1, Luid = luid, Attr = 2 /* SE_PRIVILEGE_ENABLED */ };
+                    return AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero) && Marshal.GetLastWin32Error() == 0;
+                }
+                finally { CloseHandle(tok); }
+            }
+            catch { return false; }
+        }
+
+        static bool Command(int cmd)
+        {
+            try { int c = cmd; return NtSetSystemInformation(SystemMemoryListInformation, ref c, sizeof(int)) == 0; }
+            catch { return false; }
+        }
+
+        // the helper's whole job. Exit code: 0 = at least one step worked, 1 = nothing could be done.
+        public static int Run()
+        {
+            int done = 0;
+            Enable("SeProfileSingleProcessPrivilege");   // memory list commands
+            Enable("SeIncreaseQuotaPrivilege");          // the system working set (file cache)
+            Enable("SeDebugPrivilege");                  // other processes' working sets
+
+            // 1. every process's working set
+            if (Command(MemoryEmptyWorkingSets)) done++;
+            else
+            {
+                foreach (var p in Process.GetProcesses())
+                {
+                    try
+                    {
+                        IntPtr h = OpenProcess(0x1000 | 0x0100 /* QUERY_LIMITED | SET_QUOTA */, false, p.Id);
+                        if (h == IntPtr.Zero) continue;   // access denied: skipped
+                        try { if (EmptyWorkingSet(h)) done++; } finally { CloseHandle(h); }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            // 2. the system working set (file cache)
+            try { if (SetSystemFileCacheSize(new IntPtr(-1), new IntPtr(-1), 0)) done++; } catch { }
+            // 3. write the modified list out, 4. then drop the standby list
+            if (Command(MemoryFlushModifiedList)) done++;
+            if (Command(MemoryPurgeStandbyList)) done++;
+            return done > 0 ? 0 : 1;
         }
     }
 }

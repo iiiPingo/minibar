@@ -24,6 +24,11 @@ namespace Minibar
         bool mouseIn;
 
         public event Action<MemApp> CloseClicked, ForceClicked;
+        public event Action CleanClicked;
+        public bool Cleaning;
+        public string CleanNote;          // the last Clean RAM result (null = none yet)
+        public bool CleanGood;            // the note in the accent colour (something was freed)
+        static readonly MemApp CleanKey = new MemApp { Key = "#clean" };
 
         const int CardH = 124, RowH = 56;
 
@@ -127,8 +132,16 @@ namespace Minibar
             int pct = MemMath.Percent(snap.Used, snap.Total);
             TextRenderer.DrawText(g, "RAM in use", fLabel, new Rectangle(x0, r.Y + S(16), S(200), S(18)), Theme.Dim, Ux.L);
             string big = snap.Total > 0 ? MemMath.Usage(snap.Used, snap.Total) : "Unknown";
-            int bw = TextW(g, big, fBig) + S(4);
-            TextRenderer.DrawText(g, big, fBig, new Rectangle(x0, r.Y + S(36), Math.Min(bw, right - x0), S(32)), Theme.Text, Ux.L | TextFormatFlags.EndEllipsis);
+            // Clean RAM (manual only)
+            string ct = Cleaning ? "Cleaning…" : "Clean RAM";
+            int cw = Math.Max(S(120), TextW(g, ct, fBtn) + S(34));
+            var cr = new Rectangle(right - cw, r.Y + S(24), cw, S(34));
+            bool ch = !Cleaning && hover == CleanKey.Key + "#btn";
+            Theme.Fill(g, cr, Cleaning ? Theme.BtnOff : ch ? Theme.AccentHover : Theme.Accent, S(7));
+            TextRenderer.DrawText(g, ct, fBtn, cr, Cleaning ? Theme.Sub : Theme.Ink, Ux.C);
+            if (!Cleaning) hits.Add(Tuple.Create(cr, "clean", CleanKey));
+            int bw = Math.Min(TextW(g, big, fBig) + S(4), cr.X - S(16) - S(60) - x0);
+            TextRenderer.DrawText(g, big, fBig, new Rectangle(x0, r.Y + S(36), bw, S(32)), Theme.Text, Ux.L | TextFormatFlags.EndEllipsis);
             if (snap.Total > 0)
             {
                 string p = pct + "%";
@@ -138,8 +151,8 @@ namespace Minibar
             var bar = new Rectangle(x0, r.Y + S(80), right - x0, S(8));
             Theme.Fill(g, bar, Theme.Track, bar.Height / 2f);
             if (pct > 0) Theme.Fill(g, new RectangleF(bar.X, bar.Y, Math.Max(bar.Height, bar.Width * pct / 100f), bar.Height), Theme.Accent, bar.Height / 2f);
-            string free = snap.Total > 0 ? MemMath.Size(snap.Total - snap.Used) + " available" : "";
-            TextRenderer.DrawText(g, free, fSub, new Rectangle(x0, r.Y + S(96), right - x0, S(18)), Theme.Sub, Ux.L | TextFormatFlags.EndEllipsis);
+            string free = CleanNote ?? (snap.Total > 0 ? MemMath.Size(snap.Total - snap.Used) + " available" : "");
+            TextRenderer.DrawText(g, free, fSub, new Rectangle(x0, r.Y + S(96), right - x0, S(18)), CleanNote != null && CleanGood ? Theme.AccentText : Theme.Sub, Ux.L | TextFormatFlags.EndEllipsis);
         }
 
         void DrawRow(Graphics g, MemApp a, Rectangle r)
@@ -226,6 +239,7 @@ namespace Minibar
             if (h == null) return;
             if (h.Item2 == "close") CloseClicked?.Invoke(h.Item3);
             else if (h.Item2 == "force") ForceClicked?.Invoke(h.Item3);
+            else if (h.Item2 == "clean") CleanClicked?.Invoke();
         }
 
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(60)); }

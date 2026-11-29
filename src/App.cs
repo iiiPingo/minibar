@@ -11,6 +11,13 @@ namespace Minibar
         [STAThread]
         static void Main(string[] args)
         {
+            // the elevated Clean RAM helper: before anything else (no single-instance check, no window, no settings)
+            if (RamCleaner.IsHelper(args))
+            {
+                if (!RamCleaner.ValidHelperArgs(args)) { Environment.ExitCode = 2; return; }
+                try { Environment.ExitCode = RamCleaner.Run(); } catch { Environment.ExitCode = 1; }
+                return;
+            }
             // started by a self-update: wait for the old Minibar to close first
             int ai = Array.IndexOf(args, "--after-update");
             if (ai >= 0 && ai + 1 < args.Length && int.TryParse(args[ai + 1], out int oldPid))

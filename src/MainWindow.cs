@@ -351,6 +351,7 @@ namespace Minibar
             msvc.Sampled += snap => { if (!testNoMemory) mlist.SetSnapshot(snap); };
             mlist.CloseClicked += CloseApp;
             mlist.ForceClicked += ForceCloseApp;
+            mlist.CleanClicked += CleanRam;
             memTimer = new Timer { Interval = 2500 };
             memTimer.Tick += (o, e) => msvc.Request();
         }
@@ -379,6 +380,45 @@ namespace Minibar
                     mlist.SetStep(a, left == 0 ? CloseStep.None : left > 0 ? CloseStep.StillRunning : CloseStep.Failed);
                     msvc.Request();
                 });
+            });
+        }
+
+        // Clean RAM: only when he presses it. A short elevated copy of Minibar does the cleaning and exits;
+        // this (non-admin) window measures "in use" before and after, so the result shown is the real one.
+        void CleanRam()
+        {
+            if (mlist.Cleaning) return;
+            mlist.Cleaning = true;
+            mlist.CleanNote = null;
+            mlist.Invalidate();
+            Task.Run(() =>
+            {
+                string note; bool good = false;
+                try
+                {
+                    var psi = new ProcessStartInfo(Application.ExecutablePath, RamCleaner.Switch) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+                    Process p;
+                    try { p = Process.Start(psi); }
+                    catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { p = null; }   // he said no to the admin prompt
+                    if (p == null) note = MemMath.CleanCancelled;
+                    else
+                    {
+                        MemNative.Status(out _, out long before);
+                        using (p)
+                        {
+                            if (!p.WaitForExit(120000)) { note = MemMath.CleanFailed; goto done; }
+                            if (p.ExitCode != 0) { note = MemMath.CleanFailed; goto done; }
+                        }
+                        Thread.Sleep(800);   // let Windows' counters settle
+                        MemNative.Status(out _, out long after);
+                        note = MemMath.CleanResult(before, after);
+                        good = before - after >= MemMath.LittleFreed;
+                    }
+                }
+                catch (Exception ex) { Log.Crash(ex); note = MemMath.CleanFailed; }
+                done:
+                string n = note; bool gd = good;
+                Ui(() => { mlist.Cleaning = false; mlist.CleanNote = n; mlist.CleanGood = gd; mlist.Invalidate(); msvc.Request(); });
             });
         }
 

@@ -163,6 +163,17 @@ static class SideTest
         Ok(MemMath.Usage((long)(11.2 * GB), (long)(31.8 * GB)) == "11.2 GB of 31.8 GB", "top card: '11.2 GB of 31.8 GB'");
         Ok(MemMath.Percent(1, 3) == 33 && MemMath.Percent(5, 0) == 0 && MemMath.Percent(10, 5) == 100, "percent: rounded, never past 0-100");
 
+        // Clean RAM: the honest result text and the helper's switch
+        Ok(MemMath.CleanResult(18 * GB, 12 * GB + 700 * MB) == "Freed 5.3 GB. In use 18.0 GB → 12.7 GB.", "cleaned: 'Freed 5.3 GB. In use 18.0 GB → 12.7 GB.'");
+        Ok(MemMath.CleanResult(18 * GB, 18 * GB - 40 * MB).StartsWith("Only 40 MB was freed.") && MemMath.CleanResult(18 * GB, 18 * GB - 40 * MB).Contains("already"), "little freed: says only 40 MB, honestly");
+        Ok(MemMath.CleanResult(18 * GB, 18 * GB).StartsWith("Nothing was freed.") && MemMath.CleanResult(18 * GB, 19 * GB).StartsWith("Nothing was freed."), "nothing freed (or more in use after): says nothing was freed");
+        Ok(MemMath.CleanResult(18 * GB, 18 * GB - 100 * MB).StartsWith("Freed 100 MB"), "100 MB or more counts as freed");
+        Ok(MemMath.CleanCancelled.Contains("cancelled") && MemMath.CleanCancelled.Contains("Nothing was changed"), "admin prompt cancelled: says so calmly, nothing changed");
+        Ok(RamCleaner.ValidHelperArgs(new[] { "--mb-clean-ram" }) && RamCleaner.IsHelper(new[] { "--mb-clean-ram" }), "the helper runs with exactly its switch");
+        Ok(RamCleaner.IsHelper(new[] { "--mb-clean-ram", "x" }) && !RamCleaner.ValidHelperArgs(new[] { "--mb-clean-ram", "x" }), "the switch with anything after it: the helper does nothing (and opens no window)");
+        Ok(!RamCleaner.IsHelper(new string[0]) && !RamCleaner.IsHelper(new[] { "--after-update", "--mb-clean-ram" }) && !RamCleaner.IsHelper(new[] { "--MB-CLEAN-RAM" }),
+           "no switch, the switch elsewhere, or in other case: a normal start");
+
         // the real reading on this PC (read only)
         var real = MemNative.Processes();
         Ok(real.Count > 20 && real.Exists(p => p.Pid == System.Diagnostics.Process.GetCurrentProcess().Id && p.Private > 0), "this PC: every process with its private memory (" + real.Count + " processes)");
@@ -189,6 +200,9 @@ static class SideTest
             Application.DoEvents();
             var ml = w.MemoryForTest;
             Ok(ml.Rows.Count == 10 && ml.Rows[0].Name.StartsWith("Brave"), "Memory page: 10 rows, Brave (14 processes) on top");
+            ml.CleanNote = MemMath.CleanResult(18 * GB, 13 * GB); ml.CleanGood = true; ml.Invalidate(); Application.DoEvents();
+            Ok(true, "Memory page draws with a Clean RAM result");
+            ml.CleanNote = null;
             ml.HoldForTest(true);
             var fm = FakeMemory(); fm.Top.Reverse();
             ml.SetSnapshot(fm);
