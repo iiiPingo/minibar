@@ -828,6 +828,7 @@ static class SideTest
         w.SetMemoryForTest(FakeMemory());
         Shot("10-memory", normalH, true);
         Shot("10-memory-smallest", minH, true);
+        w.MemoryForTest.CleanNote = MemMath.CleanResult(22L << 30, (long)(18.4 * (1L << 30))); w.MemoryForTest.CleanGood = true;   // the themes show a Clean RAM result
         // every page in every theme
         foreach (var m in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
         {

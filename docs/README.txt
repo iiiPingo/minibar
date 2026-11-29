@@ -1,6 +1,23 @@
-MINIBAR 2.1.1
+MINIBAR 2.2.0
 Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
 
+NEW IN 2.2.0: Memory
+- A new Memory page (left menu, or Ctrl+4), between Displays and Settings.
+- On top: how much RAM is in use out of the total, as a percentage and a bar.
+- Below: the 10 apps using the most memory. All the windows and helpers of one app
+  count as one row (all of Brave is one Brave row). The numbers are close to the
+  Memory column in Task Manager.
+- Close asks the app to close the normal way (drink apps close themselves cleanly).
+  If it's still open after a few seconds (it may be asking you to save, or it only
+  hid in the tray), the button turns into Force close. Force close always asks first,
+  because anything not saved in that app is lost.
+- Windows itself, Explorer, services, security software, other users' apps and
+  Minibar are never listed, so they can't be closed from here.
+- Clean RAM frees memory Windows is holding on to, like common RAM cleaners. Windows
+  asks for admin once each time; say No and nothing changes. Afterwards it shows the
+  real result: memory in use before and after, and how much was freed. If little or
+  nothing was freed, it says so. It only runs when you press it, never by itself.
+- The page only reads memory while it's open. On other pages it does nothing.
 NEW IN 2.1.1: Theme
 - Settings has a new Theme picker: Dark, OLED or Light. It changes the whole window
   right away (Apps, Updates, Displays, Settings and the title bar).
