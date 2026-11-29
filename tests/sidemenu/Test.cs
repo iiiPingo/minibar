@@ -43,6 +43,7 @@ static class SideTest
                 Window();
                 Themes();
                 Memory();
+                V230();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -50,6 +51,122 @@ static class SideTest
         }
         finally { try { Directory.Delete(home, true); } catch { } }
         return code;
+    }
+
+    // ---------------------------------------------------------------- 2.3.0: brightness slider in the tray
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+    static void V230()
+    {
+        // settings round trip
+        var fresh = new Settings();
+        Ok(!fresh.BrightnessTray, "brightness tray: off by default");
+        var st = Settings.Load();
+        st.BrightnessTray = true; st.Save();
+        Ok(File.ReadAllText(Settings.FilePath).Contains("brighttray=1") && Settings.Load().BrightnessTray, "brighttray=1 saved and read back");
+        st.BrightnessTray = false; st.Save();
+        Ok(File.ReadAllText(Settings.FilePath).Contains("brighttray=0") && !Settings.Load().BrightnessTray, "brighttray=0 saved and read back");
+        var cp = new Settings(); cp.CopyFrom(new Settings { BrightnessTray = true });
+        Ok(cp.BrightnessTray, "a settings restore takes brighttray over");
+        string keep = File.ReadAllText(Settings.FilePath);
+        File.WriteAllText(Settings.FilePath, "brighttray=yes\r\n");
+        Ok(!Settings.Load().BrightnessTray, "anything but 1 reads as off");
+        File.WriteAllText(Settings.FilePath, keep);
+
+        // the rules
+        Ok(TrayRules.IconShown(true, false) && TrayRules.IconShown(false, true) && !TrayRules.IconShown(false, false), "one icon: always with the slider, otherwise only while minimized to it");
+        Ok(TrayRules.CloseHides(true) && !TrayRules.CloseHides(false), "closing hides to the tray only with the slider on");
+        Ok(TrayRules.StartHidden(new[] { "--tray" }, true) && !TrayRules.StartHidden(new[] { "--tray" }, false) && !TrayRules.StartHidden(new string[0], true) && TrayRules.StartHidden(new[] { "--after-update", "12", "--TRAY" }, true),
+            "--tray starts hidden only with the slider on (also after a self-update)");
+        Ok(TrayRules.WantsExit(new[] { "--exit" }) && !TrayRules.WantsExit(new[] { "--tray" }) && !TrayRules.WantsExit(null), "--exit");
+
+        // start with Windows (a sandbox Run key: MINIBAR_DATA is set)
+        Ok(TrayStartup.KeyPath == @"Software\Minibar-Sandbox\Run", "tests never touch the real Run key", TrayStartup.KeyPath);
+        string exe = Path.Combine(home, "Minibar (1).exe");
+        File.WriteAllText(exe, "");
+        Ok(TrayStartup.Command(exe) == "\"" + exe + "\" --tray" && Apps.ExeFromCommand(TrayStartup.Command(exe)) == exe, "startup command: the quoted exe (any file name) + --tray");
+        try
+        {
+            TrayStartup.Set(false, exe);
+            Ok(!TrayStartup.IsOn, "startup: off at first");
+            TrayRules.Apply(st, true, exe);
+            Ok(st.BrightnessTray && Settings.Load().BrightnessTray && TrayStartup.Value() == TrayStartup.Command(exe), "turning the slider on saves it and turns start with Windows on");
+            TrayStartup.Set(false, exe);
+            Ok(!TrayStartup.IsOn && st.BrightnessTray, "start with Windows can be turned off on its own");
+            TrayStartup.Set(true, exe);
+            TrayRules.Apply(st, false, exe);
+            Ok(!st.BrightnessTray && !Settings.Load().BrightnessTray && !TrayStartup.IsOn, "turning the slider off also removes the startup entry");
+            TrayRules.Apply(st, false, exe);
+            Ok(!TrayStartup.IsOn, "turning it off twice is fine");
+            TrayStartup.Set(true, exe);
+            TrayStartup.Sync(false, exe);
+            Ok(!TrayStartup.IsOn, "at start: an entry left with the slider off is removed");
+            string gone = Path.Combine(home, "moved", "Minibar.exe");
+            TrayStartup.Set(true, gone);
+            TrayStartup.Sync(true, exe);
+            Ok(TrayStartup.Value() == TrayStartup.Command(exe), "at start: an entry for an exe that's gone follows this exe");
+            string other = Path.Combine(home, "Minibar.exe"); File.WriteAllText(other, "");
+            TrayStartup.Set(true, other);
+            TrayStartup.Sync(true, exe);
+            Ok(TrayStartup.Value() == TrayStartup.Command(other), "at start: an entry for another copy that exists is left alone");
+        }
+        finally
+        {
+            try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\Minibar-Sandbox", false); } catch { }
+        }
+
+        // the flyout's compact list
+        using (var dl = new DisplayList(1f) { Compact = true, Size = new Size(316, 300) })
+        {
+            Ok(dl.HeightFor(0) == 40 && dl.HeightFor(1) == 72 && dl.HeightFor(3) == 3 * (64 + 8), "flyout: sized to fit every screen, no scrolling");
+            var got = new List<int>();
+            dl.Changed += (d, v) => got.Add(v);
+            var ds = FakeDisplays();
+            dl.SetDisplays(ds);
+            dl.DragForTest(ds[0], 140, true);
+            Ok(got.Count > 0 && got.Last() == 100, "flyout slider: rate-limited like the Displays page, clamped, final value sent", string.Join(",", got));
+        }
+
+        // the window: X / Alt+F4 hides it with the slider on, --exit really closes it
+        var s2 = Settings.Load(); s2.BrightnessTray = true; s2.Save();
+        var w = new MainWindow(s2) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) };
+        try
+        {
+            w.Show(); Application.DoEvents();
+            SendMessage(w.Handle, 0x0112, (IntPtr)0xF060, IntPtr.Zero);   // SC_CLOSE
+            Application.DoEvents();
+            Ok(!w.IsDisposed && !w.Visible, "slider on: closing the window hides Minibar to the tray");
+            SendMessage(w.Handle, Native.WM_SHOWMINIBAR, IntPtr.Zero, IntPtr.Zero);
+            Application.DoEvents();
+            Ok(!w.IsDisposed && w.Visible, "opening Minibar again shows the hidden window");
+            SendMessage(w.Handle, 0x0112, (IntPtr)0xF060, IntPtr.Zero);
+            Application.DoEvents();
+            SendMessage(w.Handle, Native.WM_EXITMINIBAR, IntPtr.Zero, IntPtr.Zero);
+            Application.DoEvents();
+            Ok(w.IsDisposed, "--exit closes it while it's hidden in the tray");
+        }
+        finally { if (!w.IsDisposed) w.Dispose(); }
+        var s3 = Settings.Load(); s3.BrightnessTray = false; s3.Save();
+        var w2 = new MainWindow(s3) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) };
+        try
+        {
+            w2.Show(); Application.DoEvents();
+            SendMessage(w2.Handle, 0x0112, (IntPtr)0xF060, IntPtr.Zero);
+            Application.DoEvents();
+            Ok(w2.IsDisposed, "slider off: closing quits, as before");
+        }
+        finally { if (!w2.IsDisposed) w2.Dispose(); }
+        var s4 = Settings.Load(); s4.BrightnessTray = true; s4.Save();
+        var w3 = new MainWindow(s4, true) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) };
+        try
+        {
+            w3.Show(); Application.DoEvents();
+            Ok(!w3.Visible && w3.IsHandleCreated, "--tray: starts hidden, but its window is there for messages");
+            SendMessage(w3.Handle, Native.WM_EXITMINIBAR, IntPtr.Zero, IntPtr.Zero);
+            Application.DoEvents();
+            Ok(w3.IsDisposed, "--exit closes one that started hidden");
+        }
+        finally { if (!w3.IsDisposed) w3.Dispose(); var s5 = Settings.Load(); s5.BrightnessTray = false; s5.Save(); }
     }
 
     // ---------------------------------------------------------------- 2.0.0: Refill's card, .old copies
@@ -836,6 +953,19 @@ static class SideTest
             string[] names = { "apps", "updates", "displays", "memory", "settings" };
             for (int pg = 0; pg < 5; pg++) { w.ShowPageForTest(pg); Shot("9-" + Theme.ModeName(m) + "-" + (pg + 1) + "-" + names[pg], normalH, true); }
         }
+        // the tray flyout in every theme
+        using (var fly = new BrightnessFlyout(s) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
+            foreach (var m in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
+            {
+                Theme.SetMode(m);
+                fly.ShowForTest(FakeDisplays());
+                fly.Show(); Application.DoEvents();
+                using (var bmp = new Bitmap(fly.Width, fly.Height))
+                {
+                    fly.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    bmp.Save(Path.Combine(outDir, "11-flyout-" + Theme.ModeName(m) + ".png"));
+                }
+            }
         w.ApplyTheme(ThemeMode.Dark);
         w.ShowPageForTest(0);
         w.Dispose();

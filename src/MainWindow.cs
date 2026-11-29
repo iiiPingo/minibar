@@ -39,6 +39,10 @@ namespace Minibar
         Label updSub;
         FlatBtn checkBtn;
         NotifyIcon tray;
+        ToolStripItem trayCheck, traySep;
+        BrightnessFlyout flyout;
+        bool inTray;               // hidden to the tray (minimize to tray, or closed with the brightness slider on)
+        bool startHidden;          // started with --tray: the first Show stays hidden
         bool checking;
         IEnumerable<AppInfo> AllRows => apps.Concat(new[] { self });
         readonly Timer timer;
@@ -65,9 +69,10 @@ namespace Minibar
         int H => S(660);
         Rectangle Content => new Rectangle(NavW + S(28), S(22), W - NavW - S(52), H - S(44));
 
-        public MainWindow(Settings settings)
+        public MainWindow(Settings settings, bool hidden = false)
         {
             st = settings;
+            startHidden = hidden;
             Text = "Minibar";
             Icon = Theme.AppIcon;
             FormBorderStyle = FormBorderStyle.Sizable;
@@ -107,8 +112,24 @@ namespace Minibar
             RefreshBackups();
             timer = new Timer { Interval = 1500 };
             // minimized (or hidden to the tray): no full rescan, but a queued update still goes in once Pour is done
-            timer.Tick += (o, e) => { if (WindowState != FormWindowState.Minimized) Rescan(); else { RunQueue(true); MaybeSelfLast(); } };
+            timer.Tick += (o, e) => { if (Visible && WindowState != FormWindowState.Minimized) Rescan(); else { RunQueue(true); MaybeSelfLast(); } };
             timer.Start();
+            if (st.BrightnessTray) { UpdateTray(); TrayPromote.Start(); }
+        }
+
+        // --tray (start with Windows): only the tray icon, the window comes up when it's opened
+        protected override void SetVisibleCore(bool value)
+        {
+            if (value && startHidden)
+            {
+                startHidden = false;
+                if (!IsHandleCreated) CreateHandle();   // so "open Minibar again" and --exit still reach it
+                inTray = true;
+                trayMax = st.Window.Width < 0;
+                UpdateTray();
+                value = false;
+            }
+            base.SetVisibleCore(value);
         }
 
         // ------------------------------------------------------------ window chrome
@@ -122,6 +143,18 @@ namespace Minibar
         {
             // a screen plugged in or out, or its resolution / refresh rate / scale changed: update the Displays cards (bursts come together)
             if (m.Msg == 0x007E /* WM_DISPLAYCHANGE */ || m.Msg == 0x001A /* WM_SETTINGCHANGE */ || m.Msg == 0x02E0 /* WM_DPICHANGED */) DisplaysChanged();
+            // the X, Alt+F4 or the title bar menu: stay in the tray while the brightness slider is on
+            // (only these: the setup's WM_CLOSE, --exit, a self-update and the tray's Exit still quit)
+            if (m.Msg == 0x0112 /* WM_SYSCOMMAND */ && ((long)m.WParam & 0xFFF0) == 0xF060 /* SC_CLOSE */ && TrayRules.CloseHides(st.BrightnessTray))
+            {
+                HideToTray();
+                return;
+            }
+            if (m.Msg == Native.WM_EXITMINIBAR && Native.WM_EXITMINIBAR != 0)
+            {
+                Close();
+                return;
+            }
             if (m.Msg == Native.WM_SHOWMINIBAR && Native.WM_SHOWMINIBAR != 0)
             {
                 // Minibar was opened again: bring this window up instead
@@ -157,7 +190,7 @@ namespace Minibar
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (e.KeyCode == Keys.Escape) { Close(); e.Handled = true; }
+            if (e.KeyCode == Keys.Escape) { if (TrayRules.CloseHides(st.BrightnessTray)) HideToTray(); else Close(); e.Handled = true; }
             else if (e.KeyCode == Keys.F5) { LookAgain(); e.Handled = true; }
             else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D5) { ShowPage(e.KeyCode - Keys.D1); e.Handled = true; }
         }
@@ -198,6 +231,7 @@ namespace Minibar
             memTimer?.Stop();
             msvc?.Dispose();
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
+            if (flyout != null) { flyout.Dispose(); flyout = null; }
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             st.Window = WindowState == FormWindowState.Maximized ? new Rectangle(b.Location, new Size(-b.Width, -b.Height)) : b;
             st.Save();
@@ -214,24 +248,67 @@ namespace Minibar
 
         protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); MemoryTimer(); }
 
-        // ------------------------------------------------------------ minimize to tray (optional; the icon only exists while hidden)
+        // ------------------------------------------------------------ the tray icon: one icon for minimize to tray (only while hidden)
+        // and the brightness slider (always there; left click opens the flyout)
+        bool trayMax;
+
+        void EnsureTray()
+        {
+            if (tray != null) return;
+            var menu = new ContextMenuStrip { Renderer = new DarkRenderer(), Font = Theme.Ui(10f), ShowImageMargin = false };
+            menu.Items.Add("Open Minibar", null, (o, e) => RestoreFromTray());
+            trayCheck = menu.Items.Add("Check for updates", null, (o, e) => { RestoreFromTray(); ShowPage(1); CheckForUpdates(true); });
+            traySep = new ToolStripSeparator();
+            menu.Items.Add(traySep);
+            menu.Items.Add("Exit", null, (o, e) => Close());
+            // brightness slider on: just Open Minibar and Exit
+            menu.Opening += (o, e) => { trayCheck.Visible = !st.BrightnessTray; foreach (ToolStripItem it in menu.Items) it.ForeColor = Theme.Text; };
+            tray = new NotifyIcon { Text = "Minibar", ContextMenuStrip = menu };
+            try { tray.Icon = new Icon(Theme.AppIcon, SystemInformation.SmallIconSize); } catch { tray.Icon = Theme.AppIcon; }
+            tray.MouseClick += (o, e) => { if (e.Button == MouseButtons.Left) TrayClick(); };
+        }
+
+        void UpdateTray()
+        {
+            try
+            {
+                bool show = TrayRules.IconShown(st.BrightnessTray, inTray);
+                if (show) EnsureTray();
+                if (tray != null) tray.Visible = show;
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        void TrayClick()
+        {
+            try
+            {
+                if (!st.BrightnessTray) { RestoreFromTray(); return; }
+                if (flyout == null) flyout = new BrightnessFlyout(s);
+                // a second click closes it (the click itself already closed it by taking the focus away)
+                if (flyout.Visible) { flyout.CloseFlyout(); return; }
+                if (flyout.JustClosed) return;
+                flyout.Open(Cursor.Position);
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        void SetBrightnessTray(bool on)
+        {
+            TrayRules.Apply(st, on, Application.ExecutablePath);
+            if (!on && flyout != null) flyout.CloseFlyout();
+            UpdateTray();
+            if (on) TrayPromote.Start();
+        }
+
         void HideToTray()
         {
             try
             {
-                if (tray == null)
-                {
-                    var menu = new ContextMenuStrip { Renderer = new DarkRenderer(), Font = Theme.Ui(10f), ShowImageMargin = false };
-                    menu.Items.Add("Open Minibar", null, (o, e) => RestoreFromTray());
-                    menu.Items.Add("Check for updates", null, (o, e) => { RestoreFromTray(); ShowPage(1); CheckForUpdates(true); });
-                    menu.Items.Add(new ToolStripSeparator());
-                    menu.Items.Add("Exit", null, (o, e) => Close());
-                    foreach (ToolStripItem it in menu.Items) it.ForeColor = Theme.Text;
-                    tray = new NotifyIcon { Text = "Minibar", ContextMenuStrip = menu };
-                    try { tray.Icon = new Icon(Theme.AppIcon, SystemInformation.SmallIconSize); } catch { tray.Icon = Theme.AppIcon; }
-                    tray.MouseClick += (o, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
-                }
-                tray.Visible = true;
+                if (WindowState != FormWindowState.Minimized) trayMax = WindowState == FormWindowState.Maximized;
+                else trayMax = st.Window.Width < 0;
+                inTray = true;
+                UpdateTray();
                 ShowInTaskbar = false;
                 Hide();
             }
@@ -240,12 +317,14 @@ namespace Minibar
 
         void RestoreFromTray()
         {
+            bool max = inTray ? trayMax : st.Window.Width < 0;
+            inTray = false;
             ShowInTaskbar = true;
             Show();
-            WindowState = st.Window.Width < 0 ? FormWindowState.Maximized : FormWindowState.Normal;
+            WindowState = max ? FormWindowState.Maximized : FormWindowState.Normal;
             Activate();
             try { Native.SetForegroundWindow(Handle); } catch { }
-            if (tray != null) tray.Visible = false;
+            UpdateTray();
             Rescan();
             if (st.CheckUpdates && DateTime.UtcNow - st.LastCheck > TimeSpan.FromHours(6)) CheckForUpdates(false);
         }
@@ -479,6 +558,21 @@ namespace Minibar
             trayT.Changed += () => { st.MinimizeToTray = trayT.On; st.Save(); };
             p.Controls.Add(trayT);
             y += S(56);
+            var brT = new Toggle("Brightness slider in tray", s) { Location = new Point(0, y), Width = w, Hint = "A tray icon with a slider per screen. Closing the window keeps Minibar in the tray.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            brT.On = st.BrightnessTray;
+            p.Controls.Add(brT);
+            y += S(56);
+            var bootT = new Toggle("Start Minibar with Windows (hidden in tray)", s) { Location = new Point(0, y), Width = w, Hint = "Only with the brightness slider. Nothing opens, the icon is just there.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            bootT.On = st.BrightnessTray && TrayStartup.IsOn;
+            bootT.Enabled = st.BrightnessTray;
+            bootT.Changed += () =>
+            {
+                try { TrayStartup.Set(bootT.On, Application.ExecutablePath); } catch (Exception ex) { Log.Crash(ex); }
+                bootT.On = TrayStartup.IsOn;
+            };
+            brT.Changed += () => { SetBrightnessTray(brT.On); bootT.Enabled = brT.On; bootT.On = brT.On && TrayStartup.IsOn; };
+            p.Controls.Add(bootT);
+            y += S(56);
             var updT = new Toggle("Check for updates when Minibar opens", s) { Location = new Point(0, y), Width = w, Hint = "At most once an hour. Nothing installs unless you click Update or use Auto.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             updT.On = st.CheckUpdates;
             updT.Changed += () => { st.CheckUpdates = updT.On; st.Save(); };
@@ -518,7 +612,7 @@ namespace Minibar
             y += S(62);
 
             Lbl(p, "Minibar's own files", 0, y, w, S(24), Theme.Text, fH2);
-            Lbl(p, "settings.ini and crash.log in %APPDATA%\\Minibar; old app versions in %LOCALAPPDATA%\\Minibar\\backup. Closing Minibar quits it, so nothing runs in the background.", 0, y + S(26), w, S(58), Theme.Dim, fSmall);
+            Lbl(p, "settings.ini and crash.log in %APPDATA%\\Minibar; old app versions in %LOCALAPPDATA%\\Minibar\\backup. Closing Minibar quits it, so nothing runs in the background (with the brightness slider on, it stays in the tray until Exit).", 0, y + S(26), w, S(58), Theme.Dim, fSmall);
             y += S(92);
             var folder = new FlatBtn("Open data folder", s) { Location = new Point(0, y), Width = S(150) };
             folder.Click += (o, e) => { try { Directory.CreateDirectory(Settings.Dir); Process.Start("explorer.exe", "\"" + Settings.Dir + "\"")?.Dispose(); } catch { } };
@@ -740,6 +834,7 @@ namespace Minibar
                 return;
             }
             self.Updating = true;
+            Updater.SelfArgsExtra = Visible ? "" : " " + TrayRules.HiddenArg;   // hidden in the tray: the new Minibar starts there too
             self.Busy = "Downloading…";
             ulist.Invalidate();
             RunWorker("Minibar self-update",

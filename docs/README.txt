@@ -1,5 +1,23 @@
-MINIBAR 2.2.0
+MINIBAR 2.3.0
 Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
+
+NEW IN 2.3.0: Brightness slider in the tray
+- Settings has a new switch, "Brightness slider in tray" (off by default). Turn it
+  on and Minibar gets one tray icon (the same one "Minimize to tray" uses).
+- Click the icon: a small window opens above the tray with a slider for every
+  screen, with its name and percentage. Drag, use the mouse wheel or the arrow keys.
+  Esc, clicking somewhere else or clicking the icon again closes it.
+- Screens that don't allow it say "Brightness unavailable" and why (for most
+  monitors: turn on DDC/CI in the monitor's own menu).
+- Right-click the icon: Open Minibar or Exit.
+- While it's on, closing the window keeps Minibar in the tray. Exit really quits.
+  Opening Minibar again brings the window back.
+- "Start Minibar with Windows (hidden in tray)" goes on with it, so the slider is
+  there after every restart. You can turn that off on its own. Turning the slider
+  off removes the start-with-Windows entry too.
+- Nothing runs while the slider window is closed. Screens are only read when you
+  open it.
+- Minibar.exe --exit closes a running Minibar, also while it's hidden in the tray.
 
 NEW IN 2.2.0: Memory
 - A new Memory page (left menu, or Ctrl+4), between Displays and Settings.

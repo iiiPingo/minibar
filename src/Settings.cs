@@ -19,7 +19,8 @@ namespace Minibar
         public string Theme = "dark";                   // theme=dark | oled | light
         public Rectangle Window = Rectangle.Empty;       // negative w/h = maximized
         public bool MinimizeToTray = false;              // tray=1: minimizing hides the window to a tray icon
-        public bool CheckUpdates = true;                 // checkupdates=0 turns the GitHub check off
+        public bool BrightnessTray = false;              // brighttray=1: a tray icon with a brightness slider per screen; closing keeps Minibar in the tray
+        public bool CheckUpdates = true;                // checkupdates=0 turns the GitHub check off
         public bool StartMenu = true;                    // startmenu=0: no Start menu shortcuts (Windows search)
         public DateTime LastCheck = DateTime.MinValue;   // lastcheck= (UTC ticks)
         // auto.<App>=1: install that app's updates by itself when Minibar finds them (off by default)
@@ -56,6 +57,7 @@ namespace Minibar
                         if (p.Length == 4 && p.All(n => n != int.MinValue)) s.Window = new Rectangle(p[0], p[1], p[2], p[3]);
                     }
                     else if (k.Equals("tray", StringComparison.OrdinalIgnoreCase)) s.MinimizeToTray = v == "1";
+                    else if (k.Equals("brighttray", StringComparison.OrdinalIgnoreCase)) s.BrightnessTray = v == "1";
                     else if (k.Equals("checkupdates", StringComparison.OrdinalIgnoreCase)) s.CheckUpdates = v != "0";
                     else if (k.Equals("startmenu", StringComparison.OrdinalIgnoreCase)) s.StartMenu = v != "0";
                     else if (k.Equals("lastcheck", StringComparison.OrdinalIgnoreCase)) { if (long.TryParse(v, out long t) && t > 0 && t < DateTime.MaxValue.Ticks) s.LastCheck = new DateTime(t, DateTimeKind.Utc); }
@@ -74,7 +76,7 @@ namespace Minibar
         // after a restore: take over what was read from the restored file
         public void CopyFrom(Settings o)
         {
-            Accent = o.Accent; Theme = o.Theme; MinimizeToTray = o.MinimizeToTray; CheckUpdates = o.CheckUpdates; StartMenu = o.StartMenu;
+            Accent = o.Accent; Theme = o.Theme; MinimizeToTray = o.MinimizeToTray; BrightnessTray = o.BrightnessTray; CheckUpdates = o.CheckUpdates; StartMenu = o.StartMenu;
             AutoUpdate.Clear(); foreach (var a in o.AutoUpdate) AutoUpdate.Add(a);
             Located.Clear(); foreach (var kv in o.Located) Located[kv.Key] = kv.Value;
             RunCmd.Clear(); foreach (var kv in o.RunCmd) RunCmd[kv.Key] = kv.Value;
@@ -95,6 +97,7 @@ namespace Minibar
                 sb.AppendLine("theme=" + Theme);
                 if (!Window.IsEmpty) sb.AppendLine("window=" + Window.X + "," + Window.Y + "," + Window.Width + "," + Window.Height);
                 sb.AppendLine("tray=" + (MinimizeToTray ? "1" : "0"));
+                sb.AppendLine("brighttray=" + (BrightnessTray ? "1" : "0"));
                 sb.AppendLine("checkupdates=" + (CheckUpdates ? "1" : "0"));
                 sb.AppendLine("startmenu=" + (StartMenu ? "1" : "0"));
                 if (LastCheck > DateTime.MinValue) sb.AppendLine("lastcheck=" + LastCheck.Ticks);

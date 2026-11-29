@@ -14,9 +14,10 @@ namespace Minibar
     {
         List<DisplayInfo> shown = new List<DisplayInfo>();
         public bool Loading = true;
+        public bool Compact;                               // the tray flyout: name, slider and percentage only
         public event Action<DisplayInfo, int> Changed;     // brightness to apply (already rate-limited)
 
-        readonly Font fName, fSub, fLabel, fValue, fPct, fIcon, fSun, fPill, fEmpty;
+        readonly Font fName, fSub, fLabel, fValue, fPct, fIcon, fSun, fPill, fEmpty, fRow;
         readonly SmoothScroller sc;
         int contentH;
         readonly List<Tuple<Rectangle, DisplayInfo>> sliders = new List<Tuple<Rectangle, DisplayInfo>>();
@@ -30,6 +31,11 @@ namespace Minibar
         static Color CardBg => Theme.Tile;
         static Color CardEdge => Theme.TileEdge;
         const int CardH = 164;
+        int CardPx => S(Compact ? 64 : CardH);
+        int GapPx => S(Compact ? 8 : 12);
+        int ListW => Width - (Compact ? 0 : S(12));
+        // the height n cards need (the flyout sizes itself to fit, no scrolling)
+        public int HeightFor(int n) => n == 0 ? S(40) : n * (CardPx + GapPx);
 
         public DisplayList(float scale) : base(scale)
         {
@@ -45,6 +51,7 @@ namespace Minibar
             fSun = new Font(Theme.IconFont, 12f);
             fPill = Theme.Ui(8.75f);
             fEmpty = Theme.Ui(10f);
+            fRow = Theme.Ui(10f);
             tick.Tick += (o, e) => Pump(false);
         }
 
@@ -134,10 +141,10 @@ namespace Minibar
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(BackColor);
             sliders.Clear();
-            int w = Width - S(12);
+            int w = ListW;
             if (shown.Count == 0)
             {
-                TextRenderer.DrawText(g, Loading ? "Looking for displays…" : "No displays found. Press Refresh after plugging one in.", fEmpty,
+                TextRenderer.DrawText(g, Loading ? "Looking for displays…" : Compact ? "No displays found." : "No displays found. Press Refresh after plugging one in.", fEmpty,
                     new Rectangle(0, S(8), w, S(30)), Theme.Sub, Ux.L);
                 contentH = 0;
                 return;
@@ -145,10 +152,10 @@ namespace Minibar
             int y = -sc.Value;
             foreach (var d in shown)
             {
-                var r = new Rectangle(0, y, w, S(CardH));
+                var r = new Rectangle(0, y, w, CardPx);
                 if (r.Bottom >= 0 && r.Y <= Height) DrawCard(g, d, r);
                 else sliders.Add(Tuple.Create(SliderHit(r), d));
-                y += r.Height + S(12);
+                y += r.Height + GapPx;
             }
             contentH = y + sc.Value;
             sc.DrawBar(g);
@@ -156,6 +163,7 @@ namespace Minibar
 
         Rectangle Track(Rectangle card)
         {
+            if (Compact) return new Rectangle(card.X + S(22), card.Y + S(44), Math.Max(S(40), card.Width - S(22) - S(66)), S(4));
             int x0 = card.X + S(18) + S(34);
             int right = card.Right - S(18) - S(56);
             return new Rectangle(x0 + S(8), card.Y + S(140) - S(2), Math.Max(S(40), right - x0 - S(16)), S(4));
@@ -174,6 +182,7 @@ namespace Minibar
             var rf = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1);
             Theme.Fill(g, rf, CardBg, S(12));
             Theme.Stroke(g, rf, Focused && focus == d ? Theme.FocusEdge : CardEdge, S(12), Math.Max(1, s));
+            if (Compact) { DrawRow(g, d, r); return; }
             int x0 = r.X + S(18), top = r.Y;
 
             // icon tile: laptop for the built-in panel, monitor otherwise
@@ -236,6 +245,35 @@ namespace Minibar
             }
         }
 
+        // the tray flyout's row: name, then the slider and its percentage (or why there's none)
+        void DrawRow(Graphics g, DisplayInfo d, Rectangle r)
+        {
+            int x0 = r.X + S(16);
+            TextRenderer.DrawText(g, d.Name, fRow, new Rectangle(x0, r.Y + S(8), r.Width - S(32), S(22)), Theme.Text, Ux.L);
+            var t = Track(r);
+            if (d.State == BrightState.Ok)
+            {
+                Theme.Fill(g, t, Theme.Track, t.Height / 2f);
+                int pct = Math.Max(0, d.Brightness);
+                float fx = t.X + t.Width * pct / 100f;
+                Theme.Fill(g, new RectangleF(t.X, t.Y, Math.Max(t.Height, fx - t.X), t.Height), Theme.Accent, t.Height / 2f);
+                bool hot = drag == d || hoverSlider == d;
+                var c = new PointF(fx, t.Y + t.Height / 2f);
+                Theme.Disc(g, c, S(9), Theme.Knob);
+                if (Theme.Hairline != Color.Empty) using (var kp = new Pen(Theme.Hairline, Math.Max(1, s))) g.DrawEllipse(kp, c.X - S(9), c.Y - S(9), S(18), S(18));
+                Theme.Disc(g, c, hot ? S(6) : S(5), Theme.Accent);
+                TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(r.Right - S(16) - S(44), t.Y - S(10), S(44), S(24)), Theme.Text, Ux.R);
+                sliders.Add(Tuple.Create(SliderHit(r), d));
+            }
+            else
+            {
+                string why = d.Why ?? (d.Internal ? "WMI" : "DDC/CI");
+                string msg = d.State == BrightState.Reading ? "Reading brightness…"
+                    : why == "DDC/CI" ? "Brightness unavailable (turn on DDC/CI)" : "Brightness unavailable (" + why + ")";
+                TextRenderer.DrawText(g, msg, fSub, new Rectangle(x0, t.Y - S(10), r.Right - S(16) - x0, S(24)), Theme.Dim, Ux.L);
+            }
+        }
+
         // ------------------------------------------------------------ mouse and keys
         DisplayInfo SliderAt(Point p)
         {
@@ -246,7 +284,7 @@ namespace Minibar
         int PctAt(DisplayInfo d, int x)
         {
             int i = shown.IndexOf(d);
-            var card = new Rectangle(0, -sc.Value + i * (S(CardH) + S(12)), Width - S(12), S(CardH));
+            var card = new Rectangle(0, -sc.Value + i * (CardPx + GapPx), ListW, CardPx);
             var t = Track(card);
             return DisplayMath.Clamp((int)Math.Round((x - t.X) * 100.0 / Math.Max(1, t.Width)));
         }

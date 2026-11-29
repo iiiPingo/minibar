@@ -45,6 +45,7 @@ namespace Minibar
         public static Func<string, string, bool> ExtractOverride;   // (zip, dir) -> ok
         public static Action AfterFirstCopy;                         // throw here to test the undo
         public static Func<string, string, Action<int>, string> DownloadOverride;
+        public static string SelfArgsExtra = "";                     // " --tray" while Minibar is hidden in the tray
         public static Action<string, string> SelfStartOverride;      // (exe, args); throw to test a failed start
 #pragma warning restore CS0649
 
@@ -577,7 +578,7 @@ namespace Minibar
                         }
                         // start the file that was really written, and make sure it stays up
                         if (!File.Exists(exe)) throw new FileNotFoundException("The new Minibar wasn't written.", exe);
-                        string args = "--after-update " + Process.GetCurrentProcess().Id;
+                        string args = "--after-update " + Process.GetCurrentProcess().Id + SelfArgsExtra;
                         if (SelfStartOverride != null) SelfStartOverride(exe, args);
                         else
                             using (var p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = dir }))

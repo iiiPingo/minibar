@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -25,12 +26,18 @@ namespace Minibar
             Updater.CleanAfterSelfUpdate();
             using (var mutex = new Mutex(true, "Minibar.SingleInstance.v1", out bool created))
             {
+                bool exit = TrayRules.WantsExit(args);
                 if (!created)
                 {
-                    // already open: bring that window up
-                    Native.PostMessage((IntPtr)0xffff, Native.WM_SHOWMINIBAR, IntPtr.Zero, IntPtr.Zero);
+                    // --exit: close the running one (also while it's hidden in the tray);
+                    // --tray (start with Windows) while it's already running: nothing to do;
+                    // otherwise bring that window up
+                    if (exit) Native.PostMessage((IntPtr)0xffff, Native.WM_EXITMINIBAR, IntPtr.Zero, IntPtr.Zero);
+                    else if (!args.Contains(TrayRules.HiddenArg, StringComparer.OrdinalIgnoreCase))
+                        Native.PostMessage((IntPtr)0xffff, Native.WM_SHOWMINIBAR, IntPtr.Zero, IntPtr.Zero);
                     return;
                 }
+                if (exit) return;   // nothing running to close
                 InstallInfo.Sync();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -45,7 +52,8 @@ namespace Minibar
                     var st = Settings.Load();
                     if (st.Accent.Length > 0 && Theme.TryHex(st.Accent, out var c)) Theme.SetAccent(c);
                     Theme.SetMode(Theme.ParseMode(st.Theme));
-                    w = new MainWindow(st);
+                    TrayStartup.Sync(st.BrightnessTray, Application.ExecutablePath);
+                    w = new MainWindow(st, TrayRules.StartHidden(args, st.BrightnessTray));
                 }
                 catch (Exception ex)
                 {

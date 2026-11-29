@@ -8,6 +8,7 @@ One window for the drink apps: **Echoa**, **Fizz**, **Juice**, **Pour** and **Pu
 - Back up and restore every app's settings in one zip.
 - Install button: anything not on this PC installs from GitHub in one click (so new users only need Minibar).
 - Fizz notice: what Fizz needs installed (PawnIO) and the anti-cheat note, with download links.
+- Brightness slider in the tray (new in 2.3.0, off by default): a tray icon that opens a small slider per screen, and Minibar can start with Windows hidden in the tray.
 - Memory page (new in 2.2.0): RAM in use, the 10 apps using the most memory with a Close button each, and a Clean RAM button (one admin prompt, shows how much was really freed).
 - Theme (new in 2.1.1): Dark (default), OLED (pure black) or Light (Windows 11 light), switched live in Settings, title bar included.
 - Displays page (new in 2.1.0): every screen's real name, resolution, scale and refresh rate, with a brightness slider (WMI for a laptop screen, DDC/CI for external monitors).

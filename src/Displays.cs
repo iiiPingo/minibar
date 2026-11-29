@@ -425,7 +425,7 @@ namespace Minibar
         Thread th;
         int scanGen;          // newest refresh asked for
         int doneGen;          // newest refresh the worker ran
-        volatile bool stop;
+        volatile bool stop, quitWhenIdle;
 
         public event Action<int, List<DisplayInfo>> Scanned;            // gen, displays (Reading state)
         public event Action<int, string, int, string> BrightnessRead;   // gen, key, percent or -1, why when -1
@@ -465,7 +465,7 @@ namespace Minibar
             {
                 try
                 {
-                    wake.WaitOne(2000);
+                    if (!quitWhenIdle) wake.WaitOne();   // sleeps until asked (Dispose wakes it too)
                     if (stop) return;
                     while (!stop)
                     {
@@ -478,15 +478,16 @@ namespace Minibar
                             g = scanGen;
                         }
                         if (w != null) { Write(w.Value.Key, w.Value.Value); continue; }
-                        if (g != doneGen) { doneGen = g; RunScan(g); continue; }
+                        if (g != doneGen && !quitWhenIdle) { doneGen = g; RunScan(g); continue; }
                         break;
                     }
+                    if (quitWhenIdle) return;
                 }
                 catch (Exception ex) { Log.Crash(ex); }
             }
         }
 
-        bool Stale(int g) { lock (gate) return g != scanGen; }
+        bool Stale(int g) { if (quitWhenIdle) return true; lock (gate) return g != scanGen; }
 
         void RunScan(int g)
         {
@@ -560,6 +561,13 @@ namespace Minibar
             try { ok = s.Method == 0 ? Brightness.WmiWrite(s.WmiInstance, pct) : Brightness.DdcWrite(s.HMon, s.Method, pct); }
             catch (Exception ex) { Log.Crash(ex); ok = false; }
             if (!ok) post(() => WriteFailed?.Invoke(key));
+        }
+
+        // the tray flyout closed: send the brightness still waiting, then end the thread (a scan still going is dropped)
+        public void StopWhenIdle()
+        {
+            quitWhenIdle = true;
+            try { wake.Set(); } catch { }
         }
 
         public void Dispose()

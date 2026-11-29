@@ -9,6 +9,7 @@ namespace Minibar
     static class Native
     {
         public static readonly int WM_SHOWMINIBAR = SafeRegister("Minibar.Show.v1");
+        public static readonly int WM_EXITMINIBAR = SafeRegister("Minibar.Exit.v1");   // Minibar.exe --exit
         static int SafeRegister(string n) { try { return RegisterWindowMessage(n); } catch { return 0; } }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int RegisterWindowMessage(string s);
