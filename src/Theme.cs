@@ -106,12 +106,12 @@ namespace Minibar
                 switch (Mode)
                 {
                     case ThemeMode.Oled: cap = 0x000000; border = ColorRef(Hairline); break;   // black caption, #1F1F24 outline (like Discord)
-                    case ThemeMode.Light: cap = 0x00F3F3F3; border = 0x00E0E0E0; break;
+                    case ThemeMode.Light: cap = ColorRef(Nav); border = ColorRef(Hairline); break;
                     default: cap = ColorRef(darkCaption ?? Nav); border = unchecked((int)0xFFFFFFFF); break;   // Dark: as before, system border
                 }
                 Dwm(h, 35, ref cap, 4);               // DWMWA_CAPTION_COLOR
                 Dwm(h, 34, ref border, 4);            // DWMWA_BORDER_COLOR
-                int text = IsLight ? 0x001B1B1B : unchecked((int)0xFFFFFFFF);  // DWMWA_TEXT_COLOR: dark on Light, default otherwise
+                int text = IsLight ? ColorRef(Text) : unchecked((int)0xFFFFFFFF);  // DWMWA_TEXT_COLOR: dark on Light, default otherwise
                 Dwm(h, 36, ref text, 4);
             }
             catch { }
@@ -297,18 +297,18 @@ namespace Minibar
             Shadow = Color.FromArgb(0, 0, 0, 0), MenuBack = H(0x0D0D10), MenuHi = H(0x1C1C21), MenuSep = H(0x1F1F24),
         };
 
-        // Windows 11 Fluent light: #F3F3F3 canvas, white raised surfaces, #E0E0E0 hairlines, #1B1B1B / #5C5C5C text
+        // Subtle Rose-Clay light: #F7F1EF canvas, #FCF9F8 raised surfaces, #E4D7D3 hairlines, #1E1918 / #5E5350 text
         public static readonly Palette Light = new Palette
         {
             Mode = ThemeMode.Light,
-            Bg = H(0xF3F3F3), Nav = H(0xF3F3F3), Card = H(0xFFFFFF), CardSoft = H(0xF9F9F9), CardHi = H(0xF9F9F9), CardHover = H(0xF0F0F0),
-            Field = H(0xFFFFFF), Border = H(0xE0E0E0), Hairline = H(0xE0E0E0), Text = H(0x1B1B1B), Sub = H(0x5C5C5C), Dim = H(0x767676), Track = H(0xC8C8C8),
+            Bg = H(0xF7F1EF), Nav = H(0xF7F1EF), Card = H(0xFCF9F8), CardSoft = H(0xF4ECE9), CardHi = H(0xF9F4F2), CardHover = H(0xEFE6E3),
+            Field = H(0xFCF9F8), Border = H(0xE4D7D3), Hairline = H(0xE4D7D3), Text = H(0x1E1918), Sub = H(0x5E5350), Dim = H(0x7A6D69), Track = H(0xCFC0BC),
             Red = H(0xC42B1C),
-            Tile = H(0xFFFFFF), TileHover = H(0xF9F9F9), TileEdge = H(0xE0E0E0), TileEdgeHover = H(0xD0D0D0), Divider = H(0xEBEBEB), FocusEdge = H(0xA0A0A0),
-            Pill = H(0xF0F0F0), Hover = H(0xF0F0F0), Btn = H(0xF9F9F9), BtnHover = H(0xF0F0F0), BtnEdge = H(0xE0E0E0), BtnOff = H(0xF3F3F3),
-            Chip = H(0xF3F3F3), ChipHover = H(0xEAEAEA), ChipEdge = H(0xE0E0E0), Note = H(0xF9F9F9), NoteEdge = H(0xE0E0E0),
-            SideCard = H(0xFFFFFF), SideEdge = H(0xE0E0E0), SideLine = H(0xE0E0E0), NavHover = H(0xEAEAEA), Bar = H(0xE0E0E0), Knob = H(0xFFFFFF),
-            Shadow = Color.FromArgb(12, 0, 0, 0), MenuBack = H(0xFFFFFF), MenuHi = H(0xF0F0F0), MenuSep = H(0xE0E0E0),
+            Tile = H(0xFCF9F8), TileHover = H(0xF9F4F2), TileEdge = H(0xE4D7D3), TileEdgeHover = H(0xD5C4BE), Divider = H(0xECE1DD), FocusEdge = H(0xA69691),
+            Pill = H(0xEFE6E3), Hover = H(0xEFE6E3), Btn = H(0xF9F4F2), BtnHover = H(0xEFE6E3), BtnEdge = H(0xE4D7D3), BtnOff = H(0xF7F1EF),
+            Chip = H(0xF7F1EF), ChipHover = H(0xEDE3E0), ChipEdge = H(0xE4D7D3), Note = H(0xF9F4F2), NoteEdge = H(0xE4D7D3),
+            SideCard = H(0xFCF9F8), SideEdge = H(0xE4D7D3), SideLine = H(0xE4D7D3), NavHover = H(0xEDE3E0), Bar = H(0xE4D7D3), Knob = H(0xFCF9F8),
+            Shadow = Color.FromArgb(12, 0, 0, 0), MenuBack = H(0xFCF9F8), MenuHi = H(0xEFE6E3), MenuSep = H(0xE4D7D3),
         };
 
         public static Palette For(ThemeMode m) => m == ThemeMode.Oled ? Oled : m == ThemeMode.Light ? Light : Dark;

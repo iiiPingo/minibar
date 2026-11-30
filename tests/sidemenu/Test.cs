@@ -781,9 +781,9 @@ static class SideTest
         Ok(raised && o.Hairline.ToArgb() == Color.FromArgb(0x1F, 0x1F, 0x24).ToArgb() && o.TileEdge.ToArgb() == o.Hairline.ToArgb(), "OLED: #0D0D10-#131316 surfaces, #1F1F24 hairlines");
         Ok(o.Text.ToArgb() == d.Text.ToArgb() && o.Sub.ToArgb() == d.Sub.ToArgb(), "OLED: text colours unchanged");
         var l = Palette.Light;
-        Ok(l.Bg.ToArgb() == Color.FromArgb(0xF3, 0xF3, 0xF3).ToArgb() && l.Nav.ToArgb() == l.Bg.ToArgb() && l.Tile.ToArgb() == Color.White.ToArgb() && l.Field.ToArgb() == Color.White.ToArgb()
-           && l.Border.ToArgb() == Color.FromArgb(0xE0, 0xE0, 0xE0).ToArgb() && l.Text.ToArgb() == Color.FromArgb(0x1B, 0x1B, 0x1B).ToArgb() && l.Sub.ToArgb() == Color.FromArgb(0x5C, 0x5C, 0x5C).ToArgb(),
-           "Light: #F3F3F3 canvas, white cards, #E0E0E0 borders, #1B1B1B / #5C5C5C text");
+        Ok(l.Bg.ToArgb() == Color.FromArgb(0xF7, 0xF1, 0xEF).ToArgb() && l.Nav.ToArgb() == l.Bg.ToArgb() && l.Tile.ToArgb() == Color.FromArgb(0xFC, 0xF9, 0xF8).ToArgb() && l.Field.ToArgb() == Color.FromArgb(0xFC, 0xF9, 0xF8).ToArgb()
+           && l.Border.ToArgb() == Color.FromArgb(0xE4, 0xD7, 0xD3).ToArgb() && l.Text.ToArgb() == Color.FromArgb(0x1E, 0x19, 0x18).ToArgb() && l.Sub.ToArgb() == Color.FromArgb(0x5E, 0x53, 0x50).ToArgb(),
+           "Light: #F7F1EF canvas, #FCF9F8 cards, #E4D7D3 borders, #1E1918 / #5E5350 text");
         foreach (var p in new[] { d, o, l })
         {
             string n = p.Mode.ToString();
@@ -796,8 +796,8 @@ static class SideTest
         var acc = Theme.Accent;
         Theme.SetMode(ThemeMode.Light);
         string weak = "";
-        foreach (var c in Theme.Presets) { Theme.SetAccent(c); double k = Contrast(Theme.AccentText, Color.White); if (k < 3) weak += Theme.Hex(c) + "=" + k.ToString("0.0") + " "; }
-        Ok(weak.Length == 0, "Light: accent text >= 3:1 on white for every preset", weak);
+        foreach (var c in Theme.Presets) { Theme.SetAccent(c); double k = Contrast(Theme.AccentText, l.Tile); if (k < 3) weak += Theme.Hex(c) + "=" + k.ToString("0.0") + " "; }
+        Ok(weak.Length == 0, "Light: accent text >= 3:1 on raised card for every preset", weak);
         Theme.SetMode(ThemeMode.Dark); Theme.SetAccent(Theme.DefaultAccent);
         Ok(Theme.AccentText.ToArgb() == Theme.Accent.ToArgb(), "Dark: accent text is the accent itself");
         Theme.SetAccent(acc);

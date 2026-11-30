@@ -1,5 +1,9 @@
-MINIBAR 2.3.0
+MINIBAR 2.3.1
 Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
+
+NEW IN 2.3.1: Warm Light theme
+- Light mode now uses a subtle warm rose-clay palette instead of plain grey and white,
+  including the window title bar, cards, buttons and borders.
 
 NEW IN 2.3.0: Brightness slider in the tray
 - Settings has a new switch, "Brightness slider in tray" (off by default). Turn it
