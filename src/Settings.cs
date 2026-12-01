@@ -36,6 +36,17 @@ namespace Minibar
         // skip.<App>= a release he went back from with Restore: Auto doesn't put it back in (Update still can)
         public readonly Dictionary<string, string> Skip = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        // displays: scheduled night dimming & sync (all off by default)
+        public bool NightDim = false;                    // nightdim=1
+        public string NightStart = "22:00";              // nightstart=HH:mm
+        public string NightEnd = "07:00";                // nightend=HH:mm
+        public int NightFadeMin = 15;                    // nightfade=0 | 15 | 30
+        public int NightLevel = 20;                      // nightlevel=0..100
+        public bool NightPerScreen = false;              // nightperscreen=1
+        public readonly Dictionary<string, int> NightLevels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // nightscreen.<key>=0..100
+        public bool NightFullscreen = false;             // nightfullscreen=1
+        public bool SyncBrightness = false;              // syncbright=1
+
         public static Settings Load()
         {
             var s = new Settings();
@@ -67,6 +78,15 @@ namespace Minibar
                     else if (k.StartsWith("run.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) s.RunCmd[k.Substring(4)] = v;
                     else if (k.StartsWith("seen.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) s.Seen[k.Substring(5)] = v;
                     else if (k.StartsWith("skip.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) s.Skip[k.Substring(5)] = v;
+                    else if (k.Equals("nightdim", StringComparison.OrdinalIgnoreCase)) s.NightDim = v == "1";
+                    else if (k.Equals("nightstart", StringComparison.OrdinalIgnoreCase)) { if (DimSchedule.TryParseTime(v, out int m)) s.NightStart = DimSchedule.FormatTime(m); }
+                    else if (k.Equals("nightend", StringComparison.OrdinalIgnoreCase)) { if (DimSchedule.TryParseTime(v, out int m)) s.NightEnd = DimSchedule.FormatTime(m); }
+                    else if (k.Equals("nightfade", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(v, out int fm)) s.NightFadeMin = fm == 0 || fm == 15 || fm == 30 ? fm : 15; }
+                    else if (k.Equals("nightlevel", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(v, out int nl)) s.NightLevel = DisplayMath.Clamp(nl); }
+                    else if (k.Equals("nightperscreen", StringComparison.OrdinalIgnoreCase)) s.NightPerScreen = v == "1";
+                    else if (k.StartsWith("nightscreen.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) { if (int.TryParse(v, out int sl)) s.NightLevels[k.Substring(12)] = DisplayMath.Clamp(sl); }
+                    else if (k.Equals("nightfullscreen", StringComparison.OrdinalIgnoreCase)) s.NightFullscreen = v == "1";
+                    else if (k.Equals("syncbright", StringComparison.OrdinalIgnoreCase)) s.SyncBrightness = v == "1";
                 }
             }
             catch (Exception ex) { Log.Crash(ex); }
@@ -77,10 +97,13 @@ namespace Minibar
         public void CopyFrom(Settings o)
         {
             Accent = o.Accent; Theme = o.Theme; MinimizeToTray = o.MinimizeToTray; BrightnessTray = o.BrightnessTray; CheckUpdates = o.CheckUpdates; StartMenu = o.StartMenu;
+            NightDim = o.NightDim; NightStart = o.NightStart; NightEnd = o.NightEnd; NightFadeMin = o.NightFadeMin;
+            NightLevel = o.NightLevel; NightPerScreen = o.NightPerScreen; NightFullscreen = o.NightFullscreen; SyncBrightness = o.SyncBrightness;
             AutoUpdate.Clear(); foreach (var a in o.AutoUpdate) AutoUpdate.Add(a);
             Located.Clear(); foreach (var kv in o.Located) Located[kv.Key] = kv.Value;
             RunCmd.Clear(); foreach (var kv in o.RunCmd) RunCmd[kv.Key] = kv.Value;
             Skip.Clear(); foreach (var kv in o.Skip) Skip[kv.Key] = kv.Value;
+            NightLevels.Clear(); foreach (var kv in o.NightLevels) NightLevels[kv.Key] = kv.Value;
         }
 
         static readonly object saveGate = new object();
@@ -100,6 +123,14 @@ namespace Minibar
                 sb.AppendLine("brighttray=" + (BrightnessTray ? "1" : "0"));
                 sb.AppendLine("checkupdates=" + (CheckUpdates ? "1" : "0"));
                 sb.AppendLine("startmenu=" + (StartMenu ? "1" : "0"));
+                sb.AppendLine("nightdim=" + (NightDim ? "1" : "0"));
+                sb.AppendLine("nightstart=" + NightStart);
+                sb.AppendLine("nightend=" + NightEnd);
+                sb.AppendLine("nightfade=" + NightFadeMin);
+                sb.AppendLine("nightlevel=" + DisplayMath.Clamp(NightLevel));
+                sb.AppendLine("nightperscreen=" + (NightPerScreen ? "1" : "0"));
+                sb.AppendLine("nightfullscreen=" + (NightFullscreen ? "1" : "0"));
+                sb.AppendLine("syncbright=" + (SyncBrightness ? "1" : "0"));
                 if (LastCheck > DateTime.MinValue) sb.AppendLine("lastcheck=" + LastCheck.Ticks);
                 foreach (var a in AutoUpdate.OrderBy(k => k)) sb.AppendLine("auto." + a + "=1");
                 foreach (var kv in Releases.OrderBy(k => k.Key)) sb.AppendLine("rel." + kv.Key + "=" + kv.Value);
@@ -107,6 +138,7 @@ namespace Minibar
                 foreach (var kv in RunCmd.OrderBy(k => k.Key)) sb.AppendLine("run." + kv.Key + "=" + kv.Value);
                 foreach (var kv in Seen.OrderBy(k => k.Key)) sb.AppendLine("seen." + kv.Key + "=" + kv.Value);
                 foreach (var kv in Skip.OrderBy(k => k.Key)) sb.AppendLine("skip." + kv.Key + "=" + kv.Value);
+                foreach (var kv in NightLevels.OrderBy(k => k.Key)) sb.AppendLine("nightscreen." + kv.Key + "=" + DisplayMath.Clamp(kv.Value));
                 string tmp = FilePath + ".tmp";
                 File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
                 if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);

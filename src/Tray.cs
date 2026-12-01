@@ -139,6 +139,7 @@ namespace Minibar
         int gen;
         Point anchor;
         public int ClosedAt = int.MinValue / 2;   // Environment.TickCount when it last closed (a tray click that closed it mustn't reopen it)
+        public event Action<DisplayInfo, int> UserBrightnessChanged;
 
         int S(float v) => (int)Math.Round(v * s);
         int Pad => S(12);
@@ -158,7 +159,7 @@ namespace Minibar
             fHead = Theme.UiSemi(10.5f);
             fGlyph = new Font(Theme.IconFont, 12f);
             list = new DisplayList(s) { Compact = true, Location = new Point(Pad, Pad + HeadH) };
-            list.Changed += (d, v) => svc?.Set(d.Key, v);
+            list.Changed += (d, v) => { svc?.Set(d.Key, v); UserBrightnessChanged?.Invoke(d, v); };
             Controls.Add(list);
             fade.Tick += (o, e) => { double n = Opacity + 0.2; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
             debounce.Tick += (o, e) => { debounce.Stop(); if (Visible && svc != null) gen = svc.Refresh(); };

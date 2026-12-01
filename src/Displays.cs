@@ -22,6 +22,9 @@ namespace Minibar
         public BrightState State = BrightState.Reading;
         public int Brightness = -1;     // 0-100, -1 = not known yet
         public string Why;              // short reason when unavailable
+        public List<int> RefreshRates = new List<int>();
+        public List<InputOption> Inputs = new List<InputOption>();
+        public int CurrentInput = -1;
     }
 
     // ---------------------------------------------------------------- pure logic (tested off Windows)
@@ -158,6 +161,12 @@ namespace Minibar
             public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
         }
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsEx(string device, ref DEVMODE dm, IntPtr hwnd, uint flags, IntPtr lParam);
+        const int DM_DISPLAYFREQUENCY = 0x00400000;
+        const int DM_INTERLACED = 2;
+        const uint CDS_UPDATEREGISTRY = 0x00000001;
+        const uint CDS_TEST = 0x00000002;
+        const int DISP_CHANGE_SUCCESSFUL = 0;
 
         [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr h, int type, out uint x, out uint y);
         [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
@@ -271,6 +280,7 @@ namespace Minibar
                     if (EnumDisplaySettings(mi.szDevice, -1 /* ENUM_CURRENT_SETTINGS */, ref dm))
                     {
                         d.Width = dm.dmPelsWidth; d.Height = dm.dmPelsHeight; freq = dm.dmDisplayFrequency;
+                        d.RefreshRates = SupportedRates(mi.szDevice, dm);
                     }
                     else { d.Width = d.Bounds.Width; d.Height = d.Bounds.Height; }
                     try { if (GetDpiForMonitor(h, 0 /* MDT_EFFECTIVE_DPI */, out uint dx, out _) == 0) d.Scale = DisplayMath.ScalePercent(dx); } catch { }
@@ -278,6 +288,11 @@ namespace Minibar
                     d.Internal = t != null && DisplayMath.IsInternal(t.Tech);
                     d.Connection = t == null ? null : DisplayMath.Connection(t.Tech);
                     d.Hz = DisplayMath.Hz(freq, t?.RefreshNum ?? 0, t?.RefreshDen ?? 0);
+                    if (d.Hz > 0 && d.RefreshRates.Count > 0 && !d.RefreshRates.Contains(d.Hz))
+                    {
+                        d.RefreshRates.Add(d.Hz);
+                        d.RefreshRates.Sort((a, b) => b.CompareTo(a));
+                    }
                     d.Name = DisplayMath.NameFor(t?.Friendly, d.Internal, n);
                     list.Add(new Found { Info = d, HMonitor = h, DevicePath = t?.DevicePath });
                 }
@@ -288,6 +303,41 @@ namespace Minibar
                 return order.Select(d => list.First(f => f.Info == d)).ToList();
             }
             finally { try { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); } catch { } }
+        }
+
+        static List<int> SupportedRates(string device, DEVMODE cur)
+        {
+            var rates = new HashSet<int>();
+            try
+            {
+                var m = new DEVMODE { dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)) };
+                for (int i = 0; EnumDisplaySettings(device, i, ref m); i++)
+                {
+                    if (m.dmPelsWidth != cur.dmPelsWidth || m.dmPelsHeight != cur.dmPelsHeight) continue;
+                    if (m.dmBitsPerPel != cur.dmBitsPerPel || m.dmDisplayOrientation != cur.dmDisplayOrientation) continue;
+                    if ((m.dmDisplayFlags & DM_INTERLACED) != 0) continue;
+                    if (m.dmDisplayFrequency < 23) continue;
+                    rates.Add(m.dmDisplayFrequency);
+                }
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+            return rates.OrderByDescending(x => x).ToList();
+        }
+
+        // Tests with CDS_TEST first before applying with CDS_UPDATEREGISTRY so we never leave a screen black.
+        public static bool SetRefreshRate(string device, int hz)
+        {
+            if (string.IsNullOrEmpty(device) || hz < 23) return false;
+            try
+            {
+                var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)) };
+                if (!EnumDisplaySettings(device, -1 /* ENUM_CURRENT_SETTINGS */, ref dm)) return false;
+                dm.dmDisplayFrequency = hz;
+                dm.dmFields = DM_DISPLAYFREQUENCY;
+                if (ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero, CDS_TEST, IntPtr.Zero) != DISP_CHANGE_SUCCESSFUL) return false;
+                return ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero) == DISP_CHANGE_SUCCESSFUL;
+            }
+            catch (Exception ex) { Log.Crash(ex); return false; }
         }
     }
 
@@ -304,7 +354,10 @@ namespace Minibar
         [DllImport("dxva2.dll", SetLastError = true)] static extern bool SetMonitorBrightness(IntPtr h, uint v);
         [DllImport("dxva2.dll", SetLastError = true)] static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr h, byte code, IntPtr type, out uint cur, out uint max);
         [DllImport("dxva2.dll", SetLastError = true)] static extern bool SetVCPFeature(IntPtr h, byte code, uint v);
+        [DllImport("dxva2.dll", SetLastError = true)] static extern bool GetCapabilitiesStringLength(IntPtr h, out uint len);
+        [DllImport("dxva2.dll", SetLastError = true)] static extern bool CapabilitiesRequestAndCapabilitiesReply(IntPtr h, [Out] byte[] buf, uint len);
         const byte VcpLuminance = 0x10;
+        const byte VcpInput = 0x60;
 
         static T WithPhysical<T>(IntPtr hMon, Func<IntPtr, T> work, T none)
         {
@@ -347,6 +400,55 @@ namespace Minibar
                 }
                 return false;
             }, false);
+        }
+
+        public static List<InputOption> DdcReadCapabilitiesInputs(IntPtr hMon)
+        {
+            try
+            {
+                return WithPhysical(hMon, h =>
+                {
+                    if (!GetCapabilitiesStringLength(h, out uint len) || len < 4 || len > 16384) return new List<InputOption>();
+                    var buf = new byte[len];
+                    if (!CapabilitiesRequestAndCapabilitiesReply(h, buf, len)) return new List<InputOption>();
+                    int n = Array.IndexOf(buf, (byte)0);
+                    if (n < 0) n = buf.Length;
+                    string caps = System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                    return DdcCapabilities.ParseInputs(caps);
+                }, new List<InputOption>());
+            }
+            catch (Exception ex) { Log.Crash(ex); return new List<InputOption>(); }
+        }
+
+        public static int DdcReadCurrentInput(IntPtr hMon)
+        {
+            try
+            {
+                return WithPhysical(hMon, h =>
+                {
+                    if (GetVCPFeatureAndVCPFeatureReply(h, VcpInput, IntPtr.Zero, out uint cur, out _))
+                        return (int)(cur & 0xFF);
+                    return -1;
+                }, -1);
+            }
+            catch (Exception ex) { Log.Crash(ex); return -1; }
+        }
+
+        public static bool DdcSetInput(IntPtr hMon, int code)
+        {
+            try
+            {
+                return WithPhysical(hMon, h =>
+                {
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        if (SetVCPFeature(h, VcpInput, (uint)code)) return true;
+                        Thread.Sleep(30);
+                    }
+                    return false;
+                }, false);
+            }
+            catch (Exception ex) { Log.Crash(ex); return false; }
         }
 
         // ---- WMI root\wmi for the built-in panel. instance = WmiMonitorBrightness.InstanceName, or null for the first active one.
@@ -415,12 +517,13 @@ namespace Minibar
     // display, so a slow monitor never builds up a backlog. Results are handed to `post` (the UI thread).
     sealed class DisplayService : IDisposable
     {
-        sealed class Slot { public IntPtr HMon; public bool Internal; public string DevicePath, WmiInstance; public int Method = -1; public bool Dead; }
+        sealed class Slot { public IntPtr HMon; public bool Internal; public string DevicePath, WmiInstance; public int Method = -1; public bool Dead; public List<InputOption> Inputs; public bool CapsChecked; }
 
         readonly Action<Action> post;
         readonly object gate = new object();
         readonly AutoResetEvent wake = new AutoResetEvent(false);
         readonly Dictionary<string, int> pendingSet = new Dictionary<string, int>();
+        readonly Dictionary<string, int> pendingInput = new Dictionary<string, int>();
         readonly Dictionary<string, Slot> slots = new Dictionary<string, Slot>();   // worker thread only
         Thread th;
         int scanGen;          // newest refresh asked for
@@ -429,7 +532,9 @@ namespace Minibar
 
         public event Action<int, List<DisplayInfo>> Scanned;            // gen, displays (Reading state)
         public event Action<int, string, int, string> BrightnessRead;   // gen, key, percent or -1, why when -1
+        public event Action<int, string, List<InputOption>, int> InputsRead;   // gen, key, inputs, currentCode
         public event Action<string> WriteFailed;                        // key
+        public event Action<string, int, bool> InputWritten;            // key, code, ok
 
         public DisplayService(Action<Action> post) { this.post = post; }
 
@@ -459,6 +564,14 @@ namespace Minibar
             wake.Set();
         }
 
+        public void SetInput(string key, int code)
+        {
+            if (key == null || code <= 0) return;
+            lock (gate) pendingInput[key] = code;
+            Ensure();
+            wake.Set();
+        }
+
         void Loop()
         {
             while (!stop)
@@ -470,14 +583,16 @@ namespace Minibar
                     while (!stop)
                     {
                         // brightness writes first (the slider is what he's looking at), newest value only
-                        KeyValuePair<string, int>? w = null;
+                        KeyValuePair<string, int>? w = null, inp = null;
                         int g;
                         lock (gate)
                         {
                             if (pendingSet.Count > 0) { var f = pendingSet.First(); pendingSet.Remove(f.Key); w = f; }
+                            else if (pendingInput.Count > 0) { var f = pendingInput.First(); pendingInput.Remove(f.Key); inp = f; }
                             g = scanGen;
                         }
                         if (w != null) { Write(w.Value.Key, w.Value.Value); continue; }
+                        if (inp != null) { WriteInput(inp.Value.Key, inp.Value.Value); continue; }
                         if (g != doneGen && !quitWhenIdle) { doneGen = g; RunScan(g); continue; }
                         break;
                     }
@@ -499,12 +614,15 @@ namespace Minibar
             foreach (var f in found)
             {
                 old.TryGetValue(f.Info.Key, out var was);
+                bool same = was != null && was.DevicePath == f.DevicePath;
                 slots[f.Info.Key] = new Slot
                 {
                     HMon = f.HMonitor, Internal = f.Info.Internal, DevicePath = f.DevicePath,
                     // same monitor still there: remember which way worked
-                    WmiInstance = was != null && was.DevicePath == f.DevicePath ? was.WmiInstance : null,
-                    Method = was != null && was.DevicePath == f.DevicePath ? was.Method : -1
+                    WmiInstance = same ? was.WmiInstance : null,
+                    Method = same ? was.Method : -1,
+                    Inputs = same ? was.Inputs : null,
+                    CapsChecked = same && was.CapsChecked
                 };
             }
             var infos = found.Select(f => f.Info).ToList();
@@ -524,6 +642,20 @@ namespace Minibar
                 int pct = Read(d.Key, out why);
                 string key = d.Key;
                 post(() => BrightnessRead?.Invoke(g, key, pct, why));
+                if (!Stale(g) && slots.TryGetValue(key, out var slot) && !slot.Internal)
+                {
+                    if (!slot.CapsChecked)
+                    {
+                        slot.CapsChecked = true;
+                        slot.Inputs = Brightness.DdcReadCapabilitiesInputs(slot.HMon);
+                    }
+                    if (slot.Inputs != null && slot.Inputs.Count > 1)
+                    {
+                        int cur = Brightness.DdcReadCurrentInput(slot.HMon);
+                        var opts = slot.Inputs;
+                        post(() => InputsRead?.Invoke(g, key, opts, cur));
+                    }
+                }
             }
         }
 
@@ -561,6 +693,15 @@ namespace Minibar
             try { ok = s.Method == 0 ? Brightness.WmiWrite(s.WmiInstance, pct) : Brightness.DdcWrite(s.HMon, s.Method, pct); }
             catch (Exception ex) { Log.Crash(ex); ok = false; }
             if (!ok) post(() => WriteFailed?.Invoke(key));
+        }
+
+        void WriteInput(string key, int code)
+        {
+            if (!slots.TryGetValue(key, out var s) || s.Internal) return;
+            bool ok = false;
+            try { ok = Brightness.DdcSetInput(s.HMon, code); }
+            catch (Exception ex) { Log.Crash(ex); ok = false; }
+            post(() => InputWritten?.Invoke(key, code, ok));
         }
 
         // the tray flyout closed: send the brightness still waiting, then end the thread (a scan still going is dropped)

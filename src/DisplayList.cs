@@ -16,15 +16,19 @@ namespace Minibar
         public bool Loading = true;
         public bool Compact;                               // the tray flyout: name, slider and percentage only
         public event Action<DisplayInfo, int> Changed;     // brightness to apply (already rate-limited)
+        public event Action<DisplayInfo, int> RateSelected;
+        public event Action<DisplayInfo, int> InputSelected;
 
-        readonly Font fName, fSub, fLabel, fValue, fPct, fIcon, fSun, fPill, fEmpty, fRow;
+        readonly Font fName, fSub, fLabel, fValue, fPct, fIcon, fSun, fPill, fEmpty, fRow, fDrop;
         readonly SmoothScroller sc;
         int contentH;
         readonly List<Tuple<Rectangle, DisplayInfo>> sliders = new List<Tuple<Rectangle, DisplayInfo>>();
+        readonly List<Tuple<Rectangle, string, DisplayInfo>> pills = new List<Tuple<Rectangle, string, DisplayInfo>>();
         readonly Dictionary<string, Coalescer> co = new Dictionary<string, Coalescer>();
         readonly Timer tick = new Timer { Interval = 25 };
         readonly Stopwatch clock = Stopwatch.StartNew();
         DisplayInfo drag, hoverSlider, focus;
+        string hoverPill;
         bool wheelPending;
         int lastWheelMs;
 
@@ -52,6 +56,7 @@ namespace Minibar
             fPill = Theme.Ui(8.75f);
             fEmpty = Theme.Ui(10f);
             fRow = Theme.Ui(10f);
+            fDrop = Theme.UiSemi(9.5f);
             tick.Tick += (o, e) => Pump(false);
         }
 
@@ -64,13 +69,46 @@ namespace Minibar
             {
                 var was = shown.Find(x => x.Key == d.Key);
                 if (was != null && was.Brightness >= 0 && d.Brightness < 0) d.Brightness = was.Brightness;
+                if (was != null && !d.Internal && d.Inputs.Count == 0 && was.Inputs.Count > 0)
+                {
+                    d.Inputs = was.Inputs;
+                    d.CurrentInput = was.CurrentInput;
+                }
             }
             shown = list ?? new List<DisplayInfo>();
             if (drag != null) drag = shown.Find(x => x.Key == drag.Key);
             if (focus != null) focus = shown.Find(x => x.Key == focus.Key);
             hoverSlider = null;
+            hoverPill = null;
             Loading = false;
             sc.Fit();
+            Invalidate();
+        }
+
+        public void SetInputs(string key, List<InputOption> inputs, int current)
+        {
+            var d = shown.Find(x => x.Key == key);
+            if (d == null) return;
+            d.Inputs = inputs ?? new List<InputOption>();
+            d.CurrentInput = current;
+            Invalidate();
+        }
+
+        public void SetRate(string key, int hz)
+        {
+            var d = shown.Find(x => x.Key == key);
+            if (d == null) return;
+            d.Hz = hz;
+            Invalidate();
+        }
+
+        // Programmatic brightness update (Dim now / Night schedule / Sync): updates UI without firing Changed
+        public void ApplyBrightnessDisplay(string key, int pct)
+        {
+            var d = shown.Find(x => x.Key == key);
+            if (d == null || drag == d) return;
+            d.Brightness = DisplayMath.Clamp(pct);
+            Co(d).Reset();
             Invalidate();
         }
 
@@ -141,6 +179,7 @@ namespace Minibar
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(BackColor);
             sliders.Clear();
+            pills.Clear();
             int w = ListW;
             if (shown.Count == 0)
             {
@@ -190,10 +229,29 @@ namespace Minibar
             Theme.Fill(g, ir, Theme.Field, S(11));
             TextRenderer.DrawText(g, d.Internal ? "" : "", fIcon, ir, d.Primary ? Theme.AccentText : Theme.Sub, Ux.C);
 
+            // optional external input dropdown on the top-right (hidden on internal panels or unsupported monitors)
+            int inputRightReserve = 0;
+            if (!d.Internal && d.Inputs != null && d.Inputs.Count > 1)
+            {
+                var curOpt = d.Inputs.Find(o => o.Code == d.CurrentInput);
+                string inText = curOpt != null ? curOpt.Name : "Input";
+                int iw = Math.Min(S(155), TextW(g, inText, fDrop) + S(32));
+                var inpR = new Rectangle(r.Right - S(18) - iw, top + S(16), iw, S(28));
+                string pid = d.Key + "#input";
+                bool hov = hoverPill == pid;
+                Theme.Fill(g, inpR, hov ? Theme.BtnHover : Theme.Btn, S(7));
+                if (Theme.Hairline != Color.Empty) Theme.Stroke(g, new RectangleF(inpR.X + 0.5f, inpR.Y + 0.5f, inpR.Width - 1, inpR.Height - 1), Theme.Hairline, S(7), Math.Max(1, s));
+                else Theme.Stroke(g, new RectangleF(inpR.X + 0.5f, inpR.Y + 0.5f, inpR.Width - 1, inpR.Height - 1), Theme.BtnEdge, S(7), Math.Max(1, s));
+                TextRenderer.DrawText(g, inText, fDrop, new Rectangle(inpR.X + S(10), inpR.Y, inpR.Width - S(24), inpR.Height), Theme.Text, Ux.L);
+                DrawChevron(g, inpR.Right - S(15), inpR.Y + inpR.Height / 2f, S(3.5f), Theme.Sub);
+                pills.Add(Tuple.Create(inpR, pid, d));
+                inputRightReserve = iw + S(12);
+            }
+
             // name + Primary pill, then what kind of display it is
             int nx = ir.Right + S(16);
             int pillW = d.Primary ? TextW(g, "Primary", fPill) + S(22) : 0;
-            int maxName = r.Right - S(18) - nx - (pillW > 0 ? pillW + S(12) : 0);
+            int maxName = Math.Max(S(60), r.Right - S(18) - inputRightReserve - nx - (pillW > 0 ? pillW + S(12) : 0));
             int nw = Math.Min(maxName, TextW(g, d.Name, fName) + S(2));
             TextRenderer.DrawText(g, d.Name, fName, new Rectangle(nx, top + S(14), nw, S(26)), Theme.Text, Ux.L | TextFormatFlags.EndEllipsis);
             if (d.Primary)
@@ -203,7 +261,7 @@ namespace Minibar
                 TextRenderer.DrawText(g, "Primary", fPill, pill, Theme.Text, Ux.C);
             }
             string kind = (d.Internal ? "Built-in" : "External") + (d.Connection != null && d.Connection != "Built-in" ? "  ·  " + d.Connection : "");
-            TextRenderer.DrawText(g, kind, fSub, new Rectangle(nx, top + S(40), r.Right - S(18) - nx, S(20)), Theme.Sub, Ux.L);
+            TextRenderer.DrawText(g, kind, fSub, new Rectangle(nx, top + S(40), Math.Max(S(40), r.Right - S(18) - inputRightReserve - nx), S(20)), Theme.Sub, Ux.L);
 
             // the three numbers
             int cx = x0, cw = Math.Max(S(120), Math.Min(S(170), (r.Width - S(36)) / 3));
@@ -215,7 +273,24 @@ namespace Minibar
             }
             Stat("Resolution", DisplayMath.Resolution(d));
             Stat("Scale", DisplayMath.ScaleText(d));
-            Stat("Refresh rate", DisplayMath.Rate(d));
+            if (d.RefreshRates != null && d.RefreshRates.Count > 1)
+            {
+                TextRenderer.DrawText(g, "Refresh rate", fLabel, new Rectangle(cx, top + S(74), cw, S(18)), Theme.Dim, Ux.L);
+                string rt = DisplayMath.Rate(d);
+                int rw = Math.Min(cw - S(4), TextW(g, rt, fDrop) + S(28));
+                var rr = new Rectangle(cx, top + S(91), rw, S(26));
+                string pid = d.Key + "#rate";
+                bool hov = hoverPill == pid;
+                Theme.Fill(g, rr, hov ? Theme.BtnHover : Theme.Btn, S(7));
+                Theme.Stroke(g, new RectangleF(rr.X + 0.5f, rr.Y + 0.5f, rr.Width - 1, rr.Height - 1), Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.BtnEdge, S(7), Math.Max(1, s));
+                TextRenderer.DrawText(g, rt, fDrop, new Rectangle(rr.X + S(9), rr.Y, rr.Width - S(22), rr.Height), Theme.Text, Ux.L);
+                DrawChevron(g, rr.Right - S(13), rr.Y + rr.Height / 2f, S(3.2f), Theme.Sub);
+                pills.Add(Tuple.Create(rr, pid, d));
+            }
+            else
+            {
+                Stat("Refresh rate", DisplayMath.Rate(d));
+            }
 
             // brightness
             var sunR = new Rectangle(x0, top + S(140) - S(14), S(28), S(28));
@@ -275,6 +350,44 @@ namespace Minibar
         }
 
         // ------------------------------------------------------------ mouse and keys
+        void DrawChevron(Graphics g, float cx, float cy, float r, Color c)
+        {
+            using (var p = new Pen(c, Math.Max(1.3f, s * 1.3f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                g.DrawLines(p, new[] { new PointF(cx - r, cy - r * 0.4f), new PointF(cx, cy + r * 0.5f), new PointF(cx + r, cy - r * 0.4f) });
+        }
+
+        Tuple<Rectangle, string, DisplayInfo> PillAt(Point p)
+        {
+            foreach (var h in pills) if (h.Item1.Contains(p)) return h;
+            return null;
+        }
+
+        void OpenRateMenu(DisplayInfo d, Rectangle anchor)
+        {
+            var m = new ContextMenuStrip { Renderer = new DarkRenderer(), Font = Theme.Ui(9.5f), ShowImageMargin = true };
+            foreach (int hz in d.RefreshRates)
+            {
+                int r = hz;
+                var it = new ToolStripMenuItem(r + " Hz", null, (o, e) => RateSelected?.Invoke(d, r)) { Checked = r == d.Hz, ForeColor = Theme.Text };
+                m.Items.Add(it);
+            }
+            m.Closed += (o, e) => BeginInvoke((Action)(() => m.Dispose()));
+            m.Show(this, new Point(anchor.Left, anchor.Bottom + S(4)));
+        }
+
+        void OpenInputMenu(DisplayInfo d, Rectangle anchor)
+        {
+            var m = new ContextMenuStrip { Renderer = new DarkRenderer(), Font = Theme.Ui(9.5f), ShowImageMargin = true };
+            foreach (var opt in d.Inputs)
+            {
+                var cur = opt;
+                var it = new ToolStripMenuItem(cur.Name, null, (o, e) => InputSelected?.Invoke(d, cur.Code)) { Checked = cur.Code == d.CurrentInput, ForeColor = Theme.Text };
+                m.Items.Add(it);
+            }
+            m.Closed += (o, e) => BeginInvoke((Action)(() => m.Dispose()));
+            m.Show(this, new Point(anchor.Left, anchor.Bottom + S(4)));
+        }
+
         DisplayInfo SliderAt(Point p)
         {
             foreach (var h in sliders) if (h.Item1.Contains(p) && h.Item2.State == BrightState.Ok) return h.Item2;
@@ -295,6 +408,13 @@ namespace Minibar
             Focus();
             if (sc.MouseDown(e)) return;
             if (e.Button != MouseButtons.Left) return;
+            var pill = PillAt(e.Location);
+            if (pill != null)
+            {
+                if (pill.Item2.EndsWith("#rate", StringComparison.Ordinal)) OpenRateMenu(pill.Item3, pill.Item1);
+                else if (pill.Item2.EndsWith("#input", StringComparison.Ordinal)) OpenInputMenu(pill.Item3, pill.Item1);
+                return;
+            }
             var d = SliderAt(e.Location);
             if (d == null) return;
             drag = focus = d;
@@ -308,8 +428,15 @@ namespace Minibar
             base.OnMouseMove(e);
             if (sc.MouseMove(e)) return;
             if (drag != null) { SetPct(drag, PctAt(drag, e.X)); return; }
-            var h = SliderAt(e.Location);
-            if (h != hoverSlider) { hoverSlider = h; Cursor = h != null ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            var p = PillAt(e.Location)?.Item2;
+            var h = p == null ? SliderAt(e.Location) : null;
+            if (p != hoverPill || h != hoverSlider)
+            {
+                hoverPill = p;
+                hoverSlider = h;
+                Cursor = (p != null || h != null) ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -335,7 +462,13 @@ namespace Minibar
         {
             base.OnMouseLeave(e);
             sc.Leave();
-            if (hoverSlider != null && drag == null) { hoverSlider = null; Cursor = Cursors.Default; Invalidate(); }
+            if ((hoverSlider != null || hoverPill != null) && drag == null)
+            {
+                hoverSlider = null;
+                hoverPill = null;
+                Cursor = Cursors.Default;
+                Invalidate();
+            }
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)

@@ -34,6 +34,14 @@ namespace Minibar
         int dispGen;
         bool dispStale = true;
         Timer dispDebounce;
+        Toggle nightToggle, syncToggle;
+        SyncSliderCard syncCard;
+        NightScheduleCard nightCard;
+        FlatBtn dispDimBtn, dimNowBtn;
+        readonly NightSession nightSession = new NightSession();
+        Timer nightTimer, dimStepTimer;
+        bool pendingDimNow, pendingScheduleEval;
+        readonly ToolTip tips = new ToolTip();
         readonly AppInfo self = new AppInfo(Catalog.Minibar);
         UpdateList ulist;
         Label updSub;
@@ -66,7 +74,7 @@ namespace Minibar
         int S(float v) => (int)Math.Round(v * s);
         int NavW => S(176);
         int W => S(880);
-        int H => S(660);
+        int H => S(680);
         Rectangle Content => new Rectangle(NavW + S(28), S(22), W - NavW - S(52), H - S(44));
 
         public MainWindow(Settings settings, bool hidden = false)
@@ -115,6 +123,7 @@ namespace Minibar
             timer.Tick += (o, e) => { if (Visible && WindowState != FormWindowState.Minimized) Rescan(); else { RunQueue(true); MaybeSelfLast(); } };
             timer.Start();
             if (st.BrightnessTray) { UpdateTray(); TrayPromote.Start(); }
+            if (st.NightDim) StartNightSchedule();
         }
 
         // --tray (start with Windows): only the tray icon, the window comes up when it's opened
@@ -198,7 +207,7 @@ namespace Minibar
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            MinimumSize = SizeFromClientSize(new Size(S(780), S(600)));   // 600: room for the 5th nav item above the side blocks
+            MinimumSize = SizeFromClientSize(new Size(S(780), S(642)));   // 642: room for nav items, Dim now pill, and side blocks
             var r = st.Window;
             if (r.IsEmpty) return;
             bool max = r.Width < 0;
@@ -227,9 +236,12 @@ namespace Minibar
             }
             timer?.Stop();
             dispDebounce?.Stop();
+            nightTimer?.Stop(); nightTimer?.Dispose();
+            dimStepTimer?.Stop(); dimStepTimer?.Dispose();
             dsvc?.Dispose();
             memTimer?.Stop();
             msvc?.Dispose();
+            tips.Dispose();
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             if (flyout != null) { flyout.Dispose(); flyout = null; }
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
@@ -284,7 +296,11 @@ namespace Minibar
             try
             {
                 if (!st.BrightnessTray) { RestoreFromTray(); return; }
-                if (flyout == null) flyout = new BrightnessFlyout(s);
+                if (flyout == null)
+                {
+                    flyout = new BrightnessFlyout(s);
+                    flyout.UserBrightnessChanged += (d, v) => OnUserBrightnessChange(d, v);
+                }
                 // a second click closes it (the click itself already closed it by taking the focus away)
                 if (flyout.Visible) { flyout.CloseFlyout(); return; }
                 if (flyout.JustClosed) return;
@@ -365,29 +381,134 @@ namespace Minibar
         void BuildDisplays()
         {
             var p = NewPage("Displays", "", out dispSub);
-            dlist = new DisplayList(s) { Location = new Point(0, S(70)), Size = new Size(p.Width, p.Height - S(70)), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-            p.Controls.Add(dlist);
-            var again = new FlatBtn("Refresh", s) { Location = new Point(p.Width - S(112) - S(12), S(6)), Width = S(112), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var again = new FlatBtn("Refresh", s) { Location = new Point(p.Width - S(98) - S(12), S(6)), Width = S(98), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             again.Click += (o, e) => RefreshDisplays();
             p.Controls.Add(again);
-            var winSet = new FlatBtn("Display settings", s) { Location = new Point(p.Width - S(112) - S(12) - S(8) - S(150), S(6)), Width = S(150), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var winSet = new FlatBtn("Display settings", s) { Location = new Point(again.Left - S(8) - S(136), S(6)), Width = S(136), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             winSet.Click += (o, e) =>
             {
                 try { Process.Start(new ProcessStartInfo("ms-settings:display") { UseShellExecute = true })?.Dispose(); }
                 catch (Exception ex) { Log.Crash(ex); }
             };
             p.Controls.Add(winSet);
+            dispDimBtn = new FlatBtn("Dim now", s) { Location = new Point(winSet.Left - S(8) - S(100), S(6)), Width = S(100), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            dispDimBtn.Click += (o, e) => ToggleDimNow();
+            tips.SetToolTip(dispDimBtn, "Drop screens to night level; click again to restore");
+            p.Controls.Add(dispDimBtn);
+
+            nightToggle = new Toggle("Night schedule", s) { Location = new Point(0, S(68)), Width = S(280), Height = S(42), Hint = "Slowly dims screens on a timer", On = st.NightDim, Anchor = AnchorStyles.Top | AnchorStyles.Left };
+            nightToggle.Changed += () =>
+            {
+                st.NightDim = nightToggle.On;
+                st.Save();
+                if (st.NightDim) StartNightSchedule(); else StopNightSchedule();
+                RelayoutDisplays();
+            };
+            p.Controls.Add(nightToggle);
+
+            syncToggle = new Toggle("Sync brightness", s) { Location = new Point(S(290), S(68)), Width = Math.Max(S(200), p.Width - S(290)), Height = S(42), Hint = "One slider for all screens", On = st.SyncBrightness, Visible = false, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            syncToggle.Changed += () =>
+            {
+                st.SyncBrightness = syncToggle.On;
+                st.Save();
+                if (st.SyncBrightness) syncCard.Value = SyncMath.AverageBrightness(dlist.Displays);
+                RelayoutDisplays();
+            };
+            p.Controls.Add(syncToggle);
+
+            syncCard = new SyncSliderCard(s) { Location = new Point(0, S(116)), Width = p.Width, Visible = false, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            syncCard.Changed += pct =>
+            {
+                if (dsvc == null) return;
+                OnUserBrightnessChange(null, pct);
+                foreach (var kv in SyncMath.SyncTargets(dlist.Displays, pct))
+                {
+                    dsvc.Set(kv.Key, kv.Value);
+                    dlist.ApplyBrightnessDisplay(kv.Key, kv.Value);
+                }
+            };
+            p.Controls.Add(syncCard);
+
+            nightCard = new NightScheduleCard(st, s) { Location = new Point(0, S(116)), Width = p.Width, Visible = st.NightDim, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            nightCard.UpdateHeight();
+            nightCard.SettingsChanged += () =>
+            {
+                st.Save();
+                if (st.NightDim) EvaluateNightSchedule(forceReapply: true);
+            };
+            nightCard.ResumeClicked += () =>
+            {
+                nightSession.ResumeManualPause();
+                EvaluateNightSchedule(forceReapply: true);
+            };
+            nightCard.LayoutChanged += RelayoutDisplays;
+            p.Controls.Add(nightCard);
+
+            dlist = new DisplayList(s) { Location = new Point(0, S(116)), Size = new Size(p.Width, p.Height - S(116)), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            p.Controls.Add(dlist);
+            p.Resize += (o, e) => RelayoutDisplays();
 
             dsvc = new DisplayService(Ui);
             dsvc.Scanned += (g, list) =>
             {
                 if (g != dispGen) return;   // an older refresh
                 dlist.SetDisplays(list);
+                nightCard.SetDisplays(list);
+                RelayoutDisplays();
                 DisplaysSub();
+                if (list.Count == 0) { pendingDimNow = false; pendingScheduleEval = false; }
             };
-            dsvc.BrightnessRead += (g, key, pct, why) => { if (g == dispGen) { dlist.SetBrightness(key, pct, why); DisplaysSub(); } };
+            dsvc.BrightnessRead += (g, key, pct, why) =>
+            {
+                if (g != dispGen) return;
+                dlist.SetBrightness(key, pct, why);
+                if (st.SyncBrightness) syncCard.Value = SyncMath.AverageBrightness(dlist.Displays);
+                RelayoutDisplays();
+                DisplaysSub();
+                if (!dlist.Displays.Any(x => x.State == BrightState.Reading))
+                {
+                    if (pendingDimNow) { pendingDimNow = false; ApplyDimNowToggle(); }
+                    if (pendingScheduleEval) { pendingScheduleEval = false; EvaluateNightSchedule(); }
+                }
+            };
+            dsvc.InputsRead += (g, key, opts, cur) =>
+            {
+                if (g == dispGen) dlist.SetInputs(key, opts, cur);
+            };
+            dsvc.InputWritten += (key, code, ok) =>
+            {
+                if (ok)
+                {
+                    var d = dlist.Displays.FirstOrDefault(x => x.Key == key);
+                    if (d != null) { d.CurrentInput = code; dlist.Invalidate(); }
+                }
+                else
+                {
+                    var d = dlist.Displays.FirstOrDefault(x => x.Key == key);
+                    if (d != null && dispSub != null) dispSub.Text = "Couldn't switch input on " + d.Name;
+                }
+            };
             dsvc.WriteFailed += key => { dlist.MarkFailed(key); DisplaysSub(); };
-            dlist.Changed += (d, pct) => dsvc.Set(d.Key, pct);
+            dlist.Changed += (d, pct) =>
+            {
+                dsvc.Set(d.Key, pct);
+                OnUserBrightnessChange(d, pct);
+            };
+            dlist.RateSelected += (d, hz) =>
+            {
+                string key = d.Key;
+                string name = d.Name;
+                Task.Run(() =>
+                {
+                    bool ok = DisplayNative.SetRefreshRate(key, hz);
+                    Ui(() =>
+                    {
+                        if (ok) { dlist.SetRate(key, hz); RefreshDisplays(); }
+                        else if (dispSub != null) dispSub.Text = name + " didn't accept " + hz + " Hz";
+                    });
+                });
+            };
+            dlist.InputSelected += (d, code) => dsvc.SetInput(d.Key, code);
 
             dispDebounce = new Timer { Interval = 450 };
             dispDebounce.Tick += (o, e) =>
@@ -395,6 +516,166 @@ namespace Minibar
                 dispDebounce.Stop();
                 if (page == DisplaysPage && Visible && WindowState != FormWindowState.Minimized) RefreshDisplays(); else dispStale = true;
             };
+            RelayoutDisplays();
+        }
+
+        void RelayoutDisplays()
+        {
+            if (dlist == null || nightToggle == null) return;
+            var p = pagePanels[DisplaysPage];
+            int y = S(116);
+            bool twoPlus = dlist.Displays.Count >= 2;
+            syncToggle.Visible = twoPlus;
+            syncCard.Visible = twoPlus && st.SyncBrightness;
+            if (syncCard.Visible)
+            {
+                syncCard.Location = new Point(0, y);
+                syncCard.Width = p.Width;
+                y += syncCard.Height + S(8);
+            }
+            nightCard.Visible = st.NightDim;
+            if (nightCard.Visible)
+            {
+                nightCard.Location = new Point(0, y);
+                nightCard.Width = p.Width;
+                nightCard.UpdateHeight();
+                y += nightCard.Height + S(8);
+            }
+            dlist.Location = new Point(0, y);
+            dlist.Size = new Size(p.Width, Math.Max(S(80), p.Height - y));
+        }
+
+        void StartNightSchedule()
+        {
+            if (nightTimer == null)
+            {
+                nightTimer = new Timer { Interval = 30000 };
+                nightTimer.Tick += (o, e) => EvaluateNightSchedule();
+            }
+            nightTimer.Interval = 30000;
+            nightTimer.Start();
+            if (dlist.Displays.Count == 0 || dlist.Displays.Any(d => d.State == BrightState.Reading))
+            {
+                pendingScheduleEval = true;
+                RefreshDisplays();
+            }
+            else EvaluateNightSchedule();
+        }
+
+        void StopNightSchedule()
+        {
+            nightTimer?.Stop();
+            pendingScheduleEval = false;
+            nightSession.ResetSchedule();
+            nightCard?.SetStatus(null, false);
+        }
+
+        void EvaluateNightSchedule(bool forceReapply = false)
+        {
+            try
+            {
+                if (!st.NightDim) return;
+                if (forceReapply) nightSession.ResumeManualPause();
+                if (dlist.Displays.Count == 0) { pendingScheduleEval = true; RefreshDisplays(); return; }
+                bool full = st.NightFullscreen && FullscreenProbe.IsFullscreenActive();
+                var act = nightSession.EvaluateSchedule(DateTime.Now, st, full, dlist.Displays);
+                nightCard?.SetStatus(act.Status, act.CanResume);
+                foreach (var kv in act.Writes)
+                {
+                    dsvc?.Set(kv.Key, kv.Value);
+                    dlist?.ApplyBrightnessDisplay(kv.Key, kv.Value);
+                }
+                if (nightTimer != null) nightTimer.Interval = act.CatchingUp ? 2500 : 30000;
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        void OnUserBrightnessChange(DisplayInfo d, int pct)
+        {
+            if (nightSession.DimNowActive)
+            {
+                nightSession.ClearDimNow();
+                UpdateDimButtons();
+            }
+            if (st.NightDim)
+            {
+                nightSession.NotifyManualChange(DateTime.Now, st);
+                nightCard?.SetStatus(nightSession.IsManualPaused ? "Paused until next cycle" : null, nightSession.IsManualPaused);
+            }
+        }
+
+        void ToggleDimNow()
+        {
+            try
+            {
+                if (dlist.Displays.Count == 0 || dlist.Displays.Any(d => d.State == BrightState.Reading))
+                {
+                    pendingDimNow = true;
+                    RefreshDisplays();
+                    return;
+                }
+                ApplyDimNowToggle();
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        void ApplyDimNowToggle()
+        {
+            var targets = nightSession.ToggleDimNow(dlist.Displays, st);
+            UpdateDimButtons();
+            SmoothApplyBrightness(targets);
+        }
+
+        void SmoothApplyBrightness(List<KeyValuePair<string, int>> targets)
+        {
+            dimStepTimer?.Stop();
+            if (targets == null || targets.Count == 0) return;
+            var starts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in targets)
+            {
+                var d = dlist.Displays.FirstOrDefault(x => x.Key == kv.Key);
+                starts[kv.Key] = d != null && d.Brightness >= 0 ? d.Brightness : kv.Value;
+            }
+            int maxDelta = targets.Max(kv => Math.Abs(kv.Value - starts[kv.Key]));
+            if (maxDelta <= 12)
+            {
+                foreach (var kv in targets) { dsvc?.Set(kv.Key, kv.Value); dlist?.ApplyBrightnessDisplay(kv.Key, kv.Value); }
+                return;
+            }
+            int step = 0;
+            const int totalSteps = 3;
+            if (dimStepTimer == null) dimStepTimer = new Timer { Interval = 160 };
+            dimStepTimer.Dispose();
+            dimStepTimer = new Timer { Interval = 160 };
+            dimStepTimer.Tick += (o, e) =>
+            {
+                step++;
+                double t = (double)step / totalSteps;
+                foreach (var kv in targets)
+                {
+                    int v = step >= totalSteps ? kv.Value : DisplayMath.Clamp((int)Math.Round(starts[kv.Key] + (kv.Value - starts[kv.Key]) * t));
+                    dsvc?.Set(kv.Key, v);
+                    dlist?.ApplyBrightnessDisplay(kv.Key, v);
+                }
+                if (step >= totalSteps) dimStepTimer.Stop();
+            };
+            // send first step right away
+            step = 1;
+            foreach (var kv in targets)
+            {
+                int v = DisplayMath.Clamp((int)Math.Round(starts[kv.Key] + (kv.Value - starts[kv.Key]) * (1.0 / totalSteps)));
+                dsvc?.Set(kv.Key, v);
+                dlist?.ApplyBrightnessDisplay(kv.Key, v);
+            }
+            dimStepTimer.Start();
+        }
+
+        void UpdateDimButtons()
+        {
+            bool active = nightSession.DimNowActive;
+            string txt = active ? "Restore" : "Dim now";
+            if (dimNowBtn != null) { dimNowBtn.Text = txt; dimNowBtn.Primary = active; dimNowBtn.Invalidate(); }
+            if (dispDimBtn != null) { dispDimBtn.Text = txt; dispDimBtn.Primary = active; dispDimBtn.Invalidate(); }
         }
 
         void RefreshDisplays()
@@ -1192,6 +1473,10 @@ namespace Minibar
             undoBtn = Btn("Undo", false, () => RunRefill("--undo-last"));
             pauseBtn = Btn("Pause", false, () => RunRefill(refill != null && SideMenu.IsPaused(refill, DateTime.UtcNow) ? "--resume" : "--pause 60"));
             updateAllBtn = Btn("Update all", true, UpdateAll);
+            dimNowBtn = new FlatBtn("Dim now", s, false) { BackColor = Theme.Nav, Bounds = new Rectangle(S(12), S(272), NavW - S(24), S(30)), Font = Theme.UiSemi(9.25f), TabStop = false };
+            dimNowBtn.Click += (o, e) => { try { ToggleDimNow(); } catch (Exception ex) { Log.Crash(ex); } };
+            tips.SetToolTip(dimNowBtn, "Drop screens to night level; click again to restore");
+            Controls.Add(dimNowBtn);
         }
 
         // reads Juice's and Refill's status files and lays the blocks out; repaints only when something shows differently
@@ -1442,7 +1727,7 @@ namespace Minibar
                 Theme.SetMode(m);
                 if (themePick != null) themePick.Index = (int)m;
                 if (before != Theme.P) Recolour(this, before, accentBefore);
-                foreach (var b in new Control[] { undoBtn, pauseBtn, updateAllBtn }) if (b != null) b.BackColor = Theme.Nav;   // side menu buttons sit on the nav
+                foreach (var b in new Control[] { undoBtn, pauseBtn, updateAllBtn, dimNowBtn }) if (b != null) b.BackColor = Theme.Nav;   // side menu buttons sit on the nav
                 if (IsHandleCreated) Theme.ApplyTitleBar(Handle);
                 Ux.Retheme();
                 sideSig = null;
@@ -1478,7 +1763,12 @@ namespace Minibar
         // made-up memory for the renders: the real readings stop
         public void SetMemoryForTest(MemSnapshot snap) { testNoMemory = true; MemoryTimer(); mlist.SetSnapshot(snap); }
         // made-up displays for the renders: results from the real scan are ignored from now on
-        public void SetDisplaysForTest(List<DisplayInfo> list) { dispGen = -1; dispStale = false; dlist.SetDisplays(list); DisplaysSub(); }
+        public void SetDisplaysForTest(List<DisplayInfo> list) { dispGen = -1; dispStale = false; dlist.SetDisplays(list); nightCard?.SetDisplays(list); RelayoutDisplays(); DisplaysSub(); }
+        public FlatBtn DimNowSideBtnForTest => dimNowBtn;
+        public NightScheduleCard NightCardForTest => nightCard;
+        public SyncSliderCard SyncCardForTest => syncCard;
+        public void ToggleNightScheduleForTest(bool on) { nightToggle.On = on; st.NightDim = on; if (on) StartNightSchedule(); else StopNightSchedule(); RelayoutDisplays(); }
+        public void ToggleSyncForTest(bool on) { syncToggle.On = on; st.SyncBrightness = on; if (on) syncCard.Value = SyncMath.AverageBrightness(dlist.Displays); RelayoutDisplays(); }
         public AppInfo SelfForTest => self;
         public UpdateList UpdatesForTest => ulist;
     }

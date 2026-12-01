@@ -44,7 +44,7 @@ namespace Minibar
         public const int MaxDevices = 4, LowAt = 20;
 
         // ------------------------------------------------------------ sizes (unscaled px; multiplied by the DPI scale)
-        public const int NavItemsBottom = 266;      // 5 nav items: 70 + 4*40 + 36
+        public const int NavItemsBottom = 308;      // 5 nav items (70..266) + Dim now pill (272..302) + 6px
         public const int GapTop = 14, GapBottom = 12;
         public const int DevHeader = 22, DevRow = 38, Divider = 14;
         public const int RefillH = 86;              // header 22, line 2+22, gap 8, buttons 32

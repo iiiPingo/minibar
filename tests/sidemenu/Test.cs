@@ -44,6 +44,7 @@ static class SideTest
                 Themes();
                 Memory();
                 V230();
+                Stage1();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -51,6 +52,117 @@ static class SideTest
         }
         finally { try { Directory.Delete(home, true); } catch { } }
         return code;
+    }
+
+    // ---------------------------------------------------------------- Stage 1: Night dimming, Dim now, Sync, Hz pill, DDC/CI inputs
+    static void Stage1()
+    {
+        Console.WriteLine("Stage 1");
+        // 1. Settings defaults (all automatic behaviours off) + round-trip
+        var fresh = new Settings();
+        Ok(!fresh.NightDim && !fresh.NightFullscreen && !fresh.NightPerScreen && !fresh.SyncBrightness, "Stage 1: all automatic features off by default");
+        Ok(fresh.NightStart == "22:00" && fresh.NightEnd == "07:00" && fresh.NightFadeMin == 15 && fresh.NightLevel == 20, "Stage 1: sensible defaults (22:00-07:00, 15 min, 20%)");
+        string keep = File.Exists(Settings.FilePath) ? File.ReadAllText(Settings.FilePath) : "";
+        try
+        {
+            var st = Settings.Load();
+            st.NightDim = true; st.NightStart = "23:15"; st.NightEnd = "06:30"; st.NightFadeMin = 30;
+            st.NightLevel = 15; st.NightPerScreen = true; st.NightLevels[@"\\.\DISPLAY1"] = 10; st.NightLevels[@"\\.\DISPLAY5"] = 25;
+            st.NightFullscreen = true; st.SyncBrightness = true;
+            st.Save();
+            var loaded = Settings.Load();
+            Ok(loaded.NightDim && loaded.NightStart == "23:15" && loaded.NightEnd == "06:30" && loaded.NightFadeMin == 30
+                && loaded.NightLevel == 15 && loaded.NightPerScreen && loaded.NightFullscreen && loaded.SyncBrightness
+                && loaded.NightLevels[@"\\.\DISPLAY1"] == 10 && loaded.NightLevels[@"\\.\DISPLAY5"] == 25,
+                "Stage 1 settings.ini round-trip");
+            var cp = new Settings(); cp.CopyFrom(loaded);
+            Ok(cp.NightDim && cp.NightStart == "23:15" && cp.NightLevels[@"\\.\DISPLAY1"] == 10 && cp.SyncBrightness, "CopyFrom copies Stage 1 settings");
+        }
+        finally { File.WriteAllText(Settings.FilePath, keep); }
+
+        // 2. DimSchedule math: overnight wrap-around + fade interpolation
+        int s22 = 22 * 60, e07 = 7 * 60;
+        var wBefore = DimSchedule.EvaluateWindow(new DateTime(2026, 12, 2, 21, 59, 0), s22, e07, 15);
+        var wStart = DimSchedule.EvaluateWindow(new DateTime(2026, 12, 2, 22, 0, 0), s22, e07, 15);
+        var wHalf = DimSchedule.EvaluateWindow(new DateTime(2026, 12, 2, 22, 15, 0), s22, e07, 30);
+        var wWrap = DimSchedule.EvaluateWindow(new DateTime(2026, 12, 3, 2, 30, 0), s22, e07, 30);
+        var wEnd = DimSchedule.EvaluateWindow(new DateTime(2026, 12, 3, 7, 0, 0), s22, e07, 30);
+        var wInstant = DimSchedule.EvaluateWindow(new DateTime(2026, 12, 2, 22, 0, 0), s22, e07, 0);
+        Ok(!wBefore.Active && wStart.Active && wStart.Progress == 0.0, "schedule: inactive at 21:59, active at 22:00");
+        Ok(Math.Abs(wHalf.Progress - 0.5) < 0.01 && wWrap.Active && Math.Abs(wWrap.Progress - 1.0) < 0.001, "schedule: overnight wrap-around & 30 min fade interpolation");
+        Ok(!wEnd.Active && wInstant.Active && wInstant.Progress == 1.0, "schedule: ends at 07:00, Instant fade jumps to 1.0");
+        Ok(wStart.CycleId == wWrap.CycleId, "same overnight cycle keeps identical CycleId across midnight");
+        Ok(DimSchedule.TargetForDisplay(80, 20, 0.5) == 50 && DimSchedule.TargetForDisplay(10, 20, 1.0) == 10, "fade interpolates down and never brightens a dimmer screen");
+
+        // 3. NightSession: manual override pause, resume, next-cycle reset, fullscreen pause & catch-up
+        var ds = new List<DisplayInfo>
+        {
+            new DisplayInfo { Key = "D1", Name = "OLED", State = BrightState.Ok, Brightness = 80 },
+            new DisplayInfo { Key = "D2", Name = "Laptop", State = BrightState.Ok, Brightness = 60 },
+        };
+        var nst = new Settings { NightDim = true, NightStart = "22:00", NightEnd = "07:00", NightFadeMin = 30, NightLevel = 20, NightPerScreen = true, NightFullscreen = true };
+        nst.NightLevels["D1"] = 10; nst.NightLevels["D2"] = 30;
+        var sess = new NightSession();
+
+        // at 22:15 (50% of 30 min): D1 80->10 => 45, D2 60->30 => 45
+        var a1 = sess.EvaluateSchedule(new DateTime(2026, 12, 2, 22, 15, 0), nst, false, ds);
+        Ok(a1.IsActive && a1.Writes.Any(w => w.Key == "D1" && w.Value == 45) && a1.Writes.Any(w => w.Key == "D2" && w.Value == 45), "per-display fade target at 50%");
+        foreach (var w in a1.Writes) ds.First(x => x.Key == w.Key).Brightness = w.Value;
+        // unchanged tick writes nothing
+        var aDup = sess.EvaluateSchedule(new DateTime(2026, 12, 2, 22, 15, 0), nst, false, ds);
+        Ok(aDup.Writes.Count == 0, "skip write when target brightness has not changed");
+
+        // manual override pauses until next cycle
+        sess.NotifyManualChange(new DateTime(2026, 12, 2, 22, 16, 0), nst);
+        var aPaused = sess.EvaluateSchedule(new DateTime(2026, 12, 2, 22, 30, 0), nst, false, ds);
+        Ok(aPaused.Writes.Count == 0 && aPaused.CanResume && aPaused.Status == "Paused until next cycle", "manual slider drag pauses schedule for rest of cycle");
+        sess.ResumeManualPause();
+        var aResumed = sess.EvaluateSchedule(new DateTime(2026, 12, 2, 22, 30, 0), nst, false, ds);
+        Ok(aResumed.Writes.Any(w => w.Key == "D1" && w.Value == 10) && aResumed.Writes.Any(w => w.Key == "D2" && w.Value == 30), "Resume immediately applies current cycle target");
+
+        // next cycle resets manual pause automatically
+        sess.NotifyManualChange(new DateTime(2026, 12, 2, 22, 35, 0), nst);
+        sess.EvaluateSchedule(new DateTime(2026, 12, 3, 7, 5, 0), nst, false, ds);   // daytime ends cycle
+        ds[0].Brightness = 80; ds[1].Brightness = 60;
+        var aNext = sess.EvaluateSchedule(new DateTime(2026, 12, 3, 22, 30, 0), nst, false, ds);
+        Ok(!aNext.CanResume && aNext.Writes.Any(w => w.Key == "D1" && w.Value == 10), "manual pause resets automatically on next night cycle");
+
+        // fullscreen pause + smooth catch-up
+        var fsSess = new NightSession();
+        ds[0].Brightness = 80; ds[1].Brightness = 60;
+        var aFs = fsSess.EvaluateSchedule(new DateTime(2026, 12, 4, 22, 30, 0), nst, true, ds);
+        Ok(aFs.Writes.Count == 0 && aFs.Status == "Paused during fullscreen" && fsSess.IsFullscreenPaused, "Pause in fullscreen defers dimming while fullscreen app is active");
+        var aCatch1 = fsSess.EvaluateSchedule(new DateTime(2026, 12, 4, 22, 35, 0), nst, false, ds);
+        Ok(aCatch1.CatchingUp && aCatch1.Writes.First(w => w.Key == "D1").Value == 65, "fullscreen ended: catches up smoothly instead of snapping (80 -> 65)");
+        foreach (var w in aCatch1.Writes) ds.First(x => x.Key == w.Key).Brightness = w.Value;
+        // step until settled
+        for (int k = 0; k < 6; k++)
+        {
+            var ak = fsSess.EvaluateSchedule(new DateTime(2026, 12, 4, 22, 36, 0), nst, false, ds);
+            foreach (var w in ak.Writes) ds.First(x => x.Key == w.Key).Brightness = w.Value;
+        }
+        Ok(ds[0].Brightness == 10 && ds[1].Brightness == 30, "fullscreen catch-up reaches final night targets");
+
+        // 4. Dim now save/restore + Sync brightness
+        ds[0].Brightness = 85; ds[1].Brightness = 55;
+        var dnSess = new NightSession();
+        var dnOn = dnSess.ToggleDimNow(ds, new Settings { NightLevel = 20 });
+        Ok(dnSess.DimNowActive && dnOn.First(w => w.Key == "D1").Value == 20 && dnOn.First(w => w.Key == "D2").Value == 20, "Dim now sets displays to night level");
+        foreach (var w in dnOn) ds.First(x => x.Key == w.Key).Brightness = w.Value;
+        var dnOff = dnSess.ToggleDimNow(ds, new Settings { NightLevel = 20 });
+        Ok(!dnSess.DimNowActive && dnOff.First(w => w.Key == "D1").Value == 85 && dnOff.First(w => w.Key == "D2").Value == 55, "Dim now click again restores exact previous brightness");
+        Ok(SyncMath.AverageBrightness(new[] { new DisplayInfo { State = BrightState.Ok, Brightness = 80 }, new DisplayInfo { State = BrightState.Ok, Brightness = 40 } }) == 60, "SyncMath average");
+        Ok(SyncMath.SyncTargets(ds, 150).All(t => t.Value == 100), "SyncMath clamps targets");
+
+        // 5. DDC/CI VCP 0x60 capabilities parser
+        string caps = "(prot(monitor)type(lcd)model(Odyssey G50SF)cmds(01 02 03 07 0C E3 F3)vcp(02 04 10 12 14(05 08 0B) 60(0F 11 12 1B) 62 D6(01 04))mswhql(1)mccs_ver(2.1))";
+        var inputs = DdcCapabilities.ParseInputs(caps);
+        Ok(inputs.Count == 4 && inputs[0].Name == "DisplayPort 1" && inputs[1].Name == "HDMI 1" && inputs[2].Name == "HDMI 2" && inputs[3].Name == "USB-C",
+            "DDC/CI VCP 0x60 parser returns human-readable input names", string.Join(",", inputs.Select(x => x.Name)));
+        Ok(DdcCapabilities.ParseInputs("(prot(monitor)vcp(10 12 62))").Count == 0 && DdcCapabilities.ParseInputs(null).Count == 0 && DdcCapabilities.ParseInputs("garbage").Count == 0,
+            "DDC/CI parser returns empty when VCP 0x60 is unsupported");
+        var unknownCode = DdcCapabilities.ParseInputs("(vcp(60(3F)))");
+        Ok(unknownCode.Count == 1 && !unknownCode[0].Name.Contains("0x") && !unknownCode[0].Name.Contains("3F"), "unknown input code never shows raw hex");
     }
 
     // ---------------------------------------------------------------- 2.3.0: brightness slider in the tray
@@ -346,8 +458,11 @@ static class SideTest
     // ---------------------------------------------------------------- 2.1.0: Displays page (read-only: brightness is never changed here)
     static List<DisplayInfo> FakeDisplays() => new List<DisplayInfo>
     {
-        new DisplayInfo { Key = @"\\.\DISPLAY2", Name = "DELL S2721DGF", Primary = true, Connection = "DisplayPort", Width = 2560, Height = 1440, Hz = 165, Scale = 100, State = BrightState.Ok, Brightness = 62 },
-        new DisplayInfo { Key = @"\\.\DISPLAY1", Name = "Built-in display", Internal = true, Connection = "Built-in", Width = 1920, Height = 1200, Hz = 60, Scale = 150, State = BrightState.Ok, Brightness = 35 },
+        new DisplayInfo { Key = @"\\.\DISPLAY2", Name = "DELL S2721DGF", Primary = true, Connection = "DisplayPort", Width = 2560, Height = 1440, Hz = 165, Scale = 100, State = BrightState.Ok, Brightness = 62,
+            RefreshRates = new List<int> { 165, 144, 120, 60 },
+            Inputs = new List<InputOption> { new InputOption { Code = 0x0F, Name = "DisplayPort 1" }, new InputOption { Code = 0x11, Name = "HDMI 1" }, new InputOption { Code = 0x12, Name = "HDMI 2" } }, CurrentInput = 0x0F },
+        new DisplayInfo { Key = @"\\.\DISPLAY1", Name = "Built-in display", Internal = true, Connection = "Built-in", Width = 1920, Height = 1200, Hz = 60, Scale = 150, State = BrightState.Ok, Brightness = 35,
+            RefreshRates = new List<int> { 240, 60 } },
         new DisplayInfo { Key = @"\\.\DISPLAY3", Name = "LG TV SSCR2 with a really long model name that runs on", Connection = "HDMI", Width = 3840, Height = 2160, Hz = 120, Scale = 300, State = BrightState.Unavailable, Why = "DDC/CI" },
         new DisplayInfo { Key = @"\\.\DISPLAY4", Name = "Display 4", Width = 1280, Height = 1024, Hz = 75, Scale = 125, State = BrightState.Reading },
     };
@@ -524,7 +639,7 @@ static class SideTest
         // layout: nothing overlaps at any height or DPI, the update card always shows, Devices gives way first
         bool allOk = true; string why = "";
         foreach (float sc in new[] { 1f, 1.25f, 1.5f, 2f })
-            for (int h = 600; h <= 1100; h += 7)
+            for (int h = 642; h <= 1100; h += 7)
                 for (int n = 0; n <= 6; n++)
                     foreach (bool rf in new[] { false, true })
                         foreach (bool btn in new[] { false, true })
@@ -536,13 +651,13 @@ static class SideTest
                             if (e != null) { allOk = false; why = "s=" + sc + " h=" + h + " n=" + n + " refill=" + rf + " btn=" + btn + ": " + e; }
                         }
         Ok(allOk, "no block overlaps another, the nav or the version at any height from the smallest window up (DPI 100-200%)", why);
-        var small = SideMenu.Arrange(600, 1, 4, true, true);   // 600 = the smallest window since the Memory nav item
+        var small = SideMenu.Arrange(642, 1, 4, true, true);   // 642 = the smallest window with Dim now pill
         Ok(small.RefillTop >= 0 && small.DevicesShown >= 1 && small.DevicesShown < 4, "smallest window, everything on: Refill stays, Devices shrinks (" + small.DevicesShown + " shown)");
         var tall = SideMenu.Arrange(900, 1, 6, true, true);
         Ok(tall.DevicesShown == 4, "tall window: up to 4 devices");
-        var mid = SideMenu.Arrange(660, 1, 4, true, true);
+        var mid = SideMenu.Arrange(680, 1, 4, true, true);
         Ok(mid.DevicesShown >= 1, "default window size: " + mid.DevicesShown + " devices beside Refill and the update card");
-        var noRefill = SideMenu.Arrange(600, 1, 4, false, true);
+        var noRefill = SideMenu.Arrange(642, 1, 4, false, true);
         Ok(noRefill.RefillTop < 0 && noRefill.DevicesShown > small.DevicesShown, "without Refill the devices get its room");
         var none = SideMenu.Arrange(660, 1, 0, false, false);
         Ok(none.DevicesTop < 0 && none.RefillTop < 0 && none.DividerY < 0, "nothing to show: only the card");
@@ -941,6 +1056,11 @@ static class SideTest
         w.SetDisplaysForTest(FakeDisplays());
         Shot("7-displays", normalH, true);
         Shot("8-displays-smallest", minH, true);
+        w.ToggleNightScheduleForTest(true);
+        w.ToggleSyncForTest(true);
+        Shot("7-displays-night", normalH, true);
+        w.ToggleNightScheduleForTest(false);
+        w.ToggleSyncForTest(false);
         w.ShowPageForTest(3);
         w.SetMemoryForTest(FakeMemory());
         Shot("10-memory", normalH, true);
