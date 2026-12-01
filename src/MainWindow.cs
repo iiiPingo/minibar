@@ -57,14 +57,15 @@ namespace Minibar
         int page, hoverNav = -1;
         AppList list;
         Label appsSub;
-        FlatBtn forget;
-        Label backupNote;
+        FlatBtn forget, appsUpdateAllBtn;
+        Label backupNote, applyThemeNote, debugNote;
         Font fLogoText;
         // side menu blocks (Devices, Refill, update card)
         SideLayout side = new SideLayout { DevicesTop = -1, RefillTop = -1, DividerY = -1 };
         List<Device> devices = new List<Device>(), shownDevices = new List<Device>();
         RefillStatus refill;
         bool refillBusy, selfAfterAll;
+        readonly Queue<AppInfo> updateQueue = new Queue<AppInfo>();
         FlatBtn undoBtn, pauseBtn, updateAllBtn;
         string sideSig;
         Font fSideHead, fSideName, fSideDev, fSideSmall, fSideIcon, fSideBolt;
@@ -375,6 +376,19 @@ namespace Minibar
             var again = new FlatBtn("Refresh", s) { Location = new Point(p.Width - S(112) - S(12), S(6)), Width = S(112), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             again.Click += (o, e) => LookAgain();
             p.Controls.Add(again);
+            appsUpdateAllBtn = new FlatBtn("Update all", s, true) { Location = new Point(again.Left - S(8) - S(136), S(6)), Width = S(136), Visible = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            appsUpdateAllBtn.Click += (o, e) => UpdateAll();
+            p.Controls.Add(appsUpdateAllBtn);
+        }
+
+        void UpdateAppsHeader()
+        {
+            if (appsUpdateAllBtn == null) return;
+            int readyApps = apps.Count(a => a.Found && Updater.State(a) == UpdState.Available);
+            int readyAll = ReadyCount();
+            bool show = (readyApps >= 2 || (readyApps >= 1 && readyAll >= 2)) && !UpdatesBusy && !checking;
+            appsUpdateAllBtn.Visible = show;
+            if (show) appsUpdateAllBtn.Text = "Update all (" + readyAll + ")";
         }
 
         // ------------------------------------------------------------ Displays: monitor info + brightness (nothing runs until the page is opened)
@@ -812,6 +826,7 @@ namespace Minibar
                 st.Theme = Theme.ModeName(m);
                 st.Save();
                 ApplyTheme(m);
+                if (st.AutoSyncTheme) ApplyThemeToAllApps(quiet: true);
             };
             p.Controls.Add(themePick);
             themePick.BringToFront();
@@ -829,10 +844,25 @@ namespace Minibar
                 st.Accent = c.ToArgb() == Theme.DefaultAccent.ToArgb() ? "" : Theme.Hex(c);
                 st.Save();
                 RefreshAll(this);
+                if (st.AutoSyncTheme) ApplyThemeToAllApps(quiet: true);
             };
             p.Controls.Add(sw);
             sw.BringToFront();
-            y += S(60);
+            y += S(48);
+
+            var applyThemeBtn = new FlatBtn("Apply to all apps", s) { Location = new Point(S(120), y), Width = S(162), Anchor = AnchorStyles.Top | AnchorStyles.Left };
+            applyThemeBtn.Click += (o, e) => ApplyThemeToAllApps(quiet: false);
+            p.Controls.Add(applyThemeBtn);
+            applyThemeNote = Lbl(p, "", S(292), y, w - S(292), S(32), Theme.Sub, fSmall);
+            applyThemeNote.TextAlign = ContentAlignment.MiddleLeft;
+            y += S(36);
+            Lbl(p, "Copies this theme and colour to your installed apps", S(120), y, w - S(120), S(20), Theme.Dim, fSmall);
+            y += S(28);
+            var autoSyncT = new Toggle("Auto-sync theme to apps", s) { Location = new Point(0, y), Width = w, Hint = "Updates your other apps automatically whenever you change theme or colour here", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            autoSyncT.On = st.AutoSyncTheme;
+            autoSyncT.Changed += () => { st.AutoSyncTheme = autoSyncT.On; st.Save(); };
+            p.Controls.Add(autoSyncT);
+            y += S(58);
 
             var trayT = new Toggle("Minimize to tray", s) { Location = new Point(0, y), Width = w, Hint = "Minimizing hides Minibar to a tray icon. The icon is only there while it's hidden.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             trayT.On = st.MinimizeToTray;
@@ -898,6 +928,71 @@ namespace Minibar
             var folder = new FlatBtn("Open data folder", s) { Location = new Point(0, y), Width = S(150) };
             folder.Click += (o, e) => { try { Directory.CreateDirectory(Settings.Dir); Process.Start("explorer.exe", "\"" + Settings.Dir + "\"")?.Dispose(); } catch { } };
             p.Controls.Add(folder);
+            var copyDbg = new FlatBtn("Copy debug info", s) { Location = new Point(S(160), y), Width = S(150) };
+            copyDbg.Click += (o, e) => CopyDebugInfo();
+            p.Controls.Add(copyDbg);
+            debugNote = Lbl(p, "", S(322), y, w - S(322), S(32), Theme.AccentText, fSmall);
+            debugNote.TextAlign = ContentAlignment.MiddleLeft;
+            y += S(38);
+            Lbl(p, "Copies app versions and recent errors to paste in Discord", 0, y, w, S(24), Theme.Dim, fSmall);
+        }
+
+        void ApplyThemeToAllApps(bool quiet)
+        {
+            try
+            {
+                int n = ThemeSync.ApplyToApps(apps, Theme.Mode, Theme.Accent);
+                if (applyThemeNote == null) return;
+                applyThemeNote.ForeColor = n > 0 ? Theme.AccentText : Theme.Sub;
+                applyThemeNote.Text = n > 0
+                    ? "Updated " + n + (n == 1 ? " app" : " apps") + " (restart open apps if needed)"
+                    : quiet ? "" : "No installed app settings found yet";
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        void CopyDebugInfo()
+        {
+            try
+            {
+                string ver = self.Version ?? Application.ProductVersion;
+                var existing = dlist.Displays.Count > 0 ? dlist.Displays.ToList() : null;
+                if (existing != null)
+                {
+                    SetClipboardDebug(DebugInfo.Build(ver, DebugInfo.WindowsVersion(), apps, existing, Log.Path));
+                    return;
+                }
+                if (debugNote != null) { debugNote.ForeColor = Theme.Sub; debugNote.Text = "Collecting…"; }
+                Task.Run(() =>
+                {
+                    List<DisplayInfo> scanned = null;
+                    try { scanned = DisplayNative.Scan().Select(f => f.Info).ToList(); } catch { }
+                    string text = DebugInfo.Build(ver, DebugInfo.WindowsVersion(), apps, scanned, Log.Path);
+                    Ui(() => SetClipboardDebug(text));
+                });
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        void SetClipboardDebug(string text)
+        {
+            try
+            {
+                Clipboard.SetText(text);
+                if (debugNote != null)
+                {
+                    debugNote.ForeColor = Theme.AccentText;
+                    debugNote.Text = "Copied to clipboard";
+                    var t = new Timer { Interval = 5000 };
+                    t.Tick += (o, e) => { t.Stop(); t.Dispose(); if (debugNote != null && debugNote.Text == "Copied to clipboard") debugNote.Text = ""; };
+                    t.Start();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Crash(ex);
+                if (debugNote != null) { debugNote.ForeColor = Theme.Red; debugNote.Text = "Couldn't copy to clipboard"; }
+            }
         }
 
         void BuildUpdates()
@@ -919,6 +1014,7 @@ namespace Minibar
         void UpdateCheckedText()
         {
             RefreshSide(false);
+            UpdateAppsHeader();
             if (updSub == null) return;
             if (checking) { updSub.Text = "Checking GitHub…"; return; }
             int n = AllRows.Count(a => a.Found && Updater.State(a) == UpdState.Available);
@@ -978,8 +1074,11 @@ namespace Minibar
                     list.Invalidate();
                     ulist.Invalidate();
                     // Auto: install by itself, one app after another (Minibar itself last, since it restarts)
-                    foreach (var a in apps.Where(AutoMay).ToList()) StartInstall(a);
-                    if (AutoMay(self) && !apps.Any(x => x.Updating) && Volatile.Read(ref workers) == 0) StartSelfUpdate();
+                    var autoList = apps.Where(AutoMay).ToList();
+                    foreach (var a in autoList) if (!updateQueue.Contains(a)) updateQueue.Enqueue(a);
+                    if (AutoMay(self)) selfAfterAll = true;
+                    PumpUpdateAllQueue();
+                    MaybeSelfLast();
                 });
             });
         }
@@ -1100,6 +1199,7 @@ namespace Minibar
                     Rescan();
                     ulist.Invalidate();
                     UpdateCheckedText();
+                    PumpUpdateAllQueue();
                     MaybeSelfLast();
                 });
         }
@@ -1292,6 +1392,7 @@ namespace Minibar
                       + (found < apps.Count ? "  ·  " + (apps.Count - found) + " not installed" : "");
                 list.Invalidate();
                 if (page == 1) { ulist.Invalidate(); UpdateCheckedText(); }
+                UpdateAppsHeader();
                 MaybeSelfLast();
                 RefreshSide(false);
             }
@@ -1453,7 +1554,7 @@ namespace Minibar
 
         // ------------------------------------------------------------ side menu: Devices, Refill, update card
         int ReadyCount() => AllRows.Count(a => a.Found && Updater.State(a) == UpdState.Available);
-        bool UpdatesBusy => self.Updating || selfAfterAll || apps.Any(a => a.Updating || a.Queued);
+        bool UpdatesBusy => self.Updating || selfAfterAll || updateQueue.Count > 0 || apps.Any(a => a.Updating || a.Queued);
 
         void BuildSide()
         {
@@ -1607,21 +1708,54 @@ namespace Minibar
             TextRenderer.DrawText(g, t, fSideHead, Rectangle.Round(r), Theme.Ink, Ux.C);
         }
 
-        // Update all: every app with an update, the usual way (a running app closes and reopens, Pour waits for its downloads),
+        // Update all: every app with an update, one by one in order (a running app closes and reopens, Pour waits if busy),
         // and Minibar itself last, once the others are done (it restarts)
         void UpdateAll()
         {
-            foreach (var a in apps.Where(x => !x.Queued && Updater.CanUpdate(x)).ToList()) StartInstall(a);
+            updateQueue.Clear();
+            foreach (var a in apps.Where(x => !x.Queued && !x.Updating && Updater.CanUpdate(x)).ToList())
+            {
+                if (Apps.BusyWithWork(a))
+                {
+                    a.Queued = true;
+                    a.Note = "Skipped " + a.Def.Name + " (busy)";
+                    a.NoteUntil = DateTime.Now.AddSeconds(10);
+                    RepaintLater(10200);
+                }
+                else updateQueue.Enqueue(a);
+            }
             if (Updater.CanUpdate(self)) selfAfterAll = true;
+            PumpUpdateAllQueue();
             MaybeSelfLast();
+            UpdateAppsHeader();
             RefreshSide(true);
             list.Invalidate(); ulist.Invalidate();
+        }
+
+        void PumpUpdateAllQueue()
+        {
+            if (self.Updating || apps.Any(x => x.Updating) || Volatile.Read(ref workers) > 0) return;
+            while (updateQueue.Count > 0)
+            {
+                var next = updateQueue.Dequeue();
+                if (!Updater.CanUpdate(next) || next.Updating || next.Queued) continue;
+                if (Apps.BusyWithWork(next))
+                {
+                    next.Queued = true;
+                    next.Note = "Skipped " + next.Def.Name + " (busy)";
+                    next.NoteUntil = DateTime.Now.AddSeconds(10);
+                    RepaintLater(10200);
+                    continue;
+                }
+                StartInstall(next);
+                return;
+            }
         }
 
         void MaybeSelfLast()
         {
             if (!selfAfterAll) return;
-            if (apps.Any(x => x.Updating || x.Queued) || Volatile.Read(ref workers) > 0) return;
+            if (updateQueue.Count > 0 || apps.Any(x => x.Updating || x.Queued) || Volatile.Read(ref workers) > 0) return;
             selfAfterAll = false;
             if (Updater.CanUpdate(self)) StartSelfUpdate();
             RefreshSide(true);
@@ -1771,5 +1905,7 @@ namespace Minibar
         public void ToggleSyncForTest(bool on) { syncToggle.On = on; st.SyncBrightness = on; if (on) syncCard.Value = SyncMath.AverageBrightness(dlist.Displays); RelayoutDisplays(); }
         public AppInfo SelfForTest => self;
         public UpdateList UpdatesForTest => ulist;
+        public FlatBtn AppsUpdateAllBtnForTest => appsUpdateAllBtn;
+        public void UpdateAppsHeaderForTest() => UpdateAppsHeader();
     }
 }

@@ -1,5 +1,29 @@
-MINIBAR 2.3.1
+MINIBAR 2.4.0
 Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
+
+NEW IN 2.4.0: Scheduled dimming, quick display controls & hub shortcuts
+- Night schedule (Displays page, off by default): slowly dims your screens between
+  a start and end time (overnight schedules like 22:00 to 07:00 work automatically).
+  Pick Instant, 15 min, or 30 min fade, set one night brightness or a different
+  level per screen, and optionally pause while gaming or watching fullscreen videos.
+  Moving any brightness slider manually pauses the schedule until the next cycle.
+- Dim now (side menu and Displays page): one click drops your screens to your
+  night level; click again to restore the exact brightness each display had before.
+- Sync brightness (Displays page, when 2 or more screens are connected): one master
+  slider to adjust all displays together.
+- Refresh rate switcher: monitors with multiple refresh rates show a clickable Hz
+  pill on their card (tested safely before applying).
+- External input switcher: monitors that support DDC/CI input switching show an
+  input dropdown on their card (e.g. HDMI 1, DisplayPort 1, USB-C).
+- Update all on the Apps page: when 2 or more updates are ready, update all apps
+  one by one from the top of the Apps page (Pour is deferred if busy, Minibar
+  updates itself last).
+- What's new preview: release summaries appear right on update cards with a Read
+  more toggle.
+- Apply theme & colour to all apps (Settings): copy your current theme and accent
+  colour to your installed drink apps in one click, or turn on Auto-sync.
+- Copy debug info (Settings): copy Minibar, Windows, app versions, display summary
+  and recent errors (with your Windows username hidden) to paste in Discord.
 
 NEW IN 2.3.1: Warm Light theme
 - Light mode now uses a subtle warm rose-clay palette instead of plain grey and white,

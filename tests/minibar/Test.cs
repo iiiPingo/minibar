@@ -149,9 +149,9 @@ static class Test
         SettingsBackup.Discard(new SettingsBackup.Contents { Root = unpack, Dir = Path.Combine(unpack, "backup") });
         Ok(!Directory.Exists(unpack), "its own restore- folder is removed");
 
-        // --- start with Windows: registry work returns what settings should remember
+        // --- start with Windows: registry work returns what settings should remember (sandboxed key)
         var pon = new AppInfo(pulpDef) { Exe = pulp2 };
-        const string runKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        string runKey = @"Software\Minibar-Sandbox\Run";
         using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(runKey)) k.SetValue("Pulp", "\"" + pulp2 + "\" --tray --custom");
         var off = Apps.SetStartup(pon, null, false);
         Ok(off != null && off.Item1 && off.Item2.Contains("--custom") && Apps.RunValue("Pulp") == null, "off: the app's own command is handed back to keep");
@@ -287,9 +287,10 @@ static class Test
         r = new Release(); Updater.Parse(Rel("Minibar-Setup-1.6.4.exe"), "Minibar", r);
         Ok(r.AssetUrl == null, "a setup-only release is never downloaded as an update");
 
-        // seen.<App>= round trip + used to find an app again
+        // seen.<App>= round trip + used to find an app again (sandboxed via MINIBAR_DATA)
         var home = Path.Combine(Path.GetTempPath(), "mbtest-" + Guid.NewGuid().ToString("N").Substring(0, 6));
         Directory.CreateDirectory(home);
+        Environment.SetEnvironmentVariable("MINIBAR_DATA", Path.Combine(home, "data"));
         Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(home, "cfg"));
         Ok(Settings.Dir.StartsWith(home), "settings dir redirected for the test (" + Settings.Dir + ")");
         string pulp = Path.Combine(home, "Desktop", "Pulp", "Pulp.exe");
@@ -346,9 +347,79 @@ static class Test
         using (var f1 = Theme.Ui(10f)) Ok(f1.FontFamily.Name.StartsWith("Lexend") && !f1.Bold, "Theme.Ui is Lexend Medium, regular style (" + f1.FontFamily.Name + ", " + f1.Style + ")");
         using (var f2 = Theme.UiSemi(10f)) Ok(f2.FontFamily.Name == "Lexend" && f2.Bold, "Theme.UiSemi is Lexend Bold (" + f2.FontFamily.Name + ", " + f2.Style + ")");
         using (var f3 = Theme.UiTitle(15f)) Ok(f3.FontFamily.Name == "Lexend" && f3.Bold, "Theme.UiTitle is Lexend Bold");
-        Ok(Catalog.All.Where(x => x.Openable).Select(x => x.Name).OrderBy(x => x).SequenceEqual(new[] { "Fizz", "Pulp" }), "only Fizz and Pulp get Start-opens + Open");
+        Ok(Catalog.All.Where(x => x.Openable).Select(x => x.Name).OrderBy(x => x).SequenceEqual(new[] { "Fizz", "Pulp", "Refill" }), "only Fizz, Pulp and Refill get Start-opens + Open");
+
+        // Stage 2: What's new markdown cleaner, ThemeSync INI/JSON updater, DebugInfo sanitization
+        Stage2(home);
+
+        try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\Minibar-Sandbox", false); } catch { }
         try { Directory.Delete(home, true); } catch { }
         Console.WriteLine(checks + " checks, " + fails + " failed");
         return fails == 0 ? 0 : 1;
+    }
+
+    static void Stage2(string home)
+    {
+        // 1. "What's new" markdown cleaner + Release body parsing/packing
+        string md = "## What's new\n- **Faster startup** using `Native.Scan`\n* Fixed [bug #12](https://github.com/iiiPingo/minibar/issues/12)\n```cs\nvar x = 1;\n```\n---";
+        string cleaned = Updater.CleanNotes(md);
+        Ok(!cleaned.Contains("##") && !cleaned.Contains("**") && !cleaned.Contains("`") && !cleaned.Contains("https://"),
+            "What's new cleaner strips markdown symbols and URLs");
+        Ok(cleaned.Contains("Faster startup using Native.Scan") && cleaned.Contains("Fixed bug #12"),
+            "What's new cleaner preserves readable text");
+        string preview = Updater.PreviewNotes("Line 1\r\nLine 2\r\nLine 3", 2, 200, out bool trunc);
+        Ok(trunc && preview == "Line 1\r\nLine 2", "PreviewNotes limits to 2 lines and sets truncated flag");
+
+        string json = "{\"tag_name\":\"v2.4.0\",\"published_at\":\"2026-12-02T01:00:00Z\",\"body\":\"## Changes\\r\\n- **Dimming** added\",\"assets\":[{\"name\":\"Minibar-2.4.0.zip\",\"browser_download_url\":\"https://example/Minibar-2.4.0.zip\"}]}";
+        var rel = new Release();
+        Updater.Parse(json, "Minibar", rel);
+        Ok(rel.Body != null && rel.Body.Contains("**Dimming**"), "Updater.Parse reads release body");
+        var unpacked = Release.Unpack(rel.Pack());
+        Ok(unpacked != null && unpacked.Body == rel.Body, "Release Pack/Unpack preserves body across restarts");
+
+        // 2. ThemeSync INI & JSON updater (preserves all unrelated keys in temp files)
+        string syncDir = Path.Combine(home, "themesync");
+        string echoaDir = Path.Combine(syncDir, "Echoa"); Directory.CreateDirectory(echoaDir);
+        string echoaIni = Path.Combine(echoaDir, "settings.ini");
+        File.WriteAllText(echoaIni, "; Echoa settings\r\nvolume=75\r\ntheme=dark\r\naccent=#D99A62\r\nmicmute=1\r\n");
+
+        string pulpDir = Path.Combine(syncDir, "Pulp"); Directory.CreateDirectory(pulpDir);
+        string pulpIni = Path.Combine(pulpDir, "settings.ini");
+        File.WriteAllText(pulpIni, "hotkey=Ctrl+Alt+V\ntheme=dark\nmaxitems=5000\n");
+
+        string fizzDir = Path.Combine(syncDir, "Fizz"); Directory.CreateDirectory(fizzDir);
+        string fizzJson = Path.Combine(fizzDir, "settings.json");
+        File.WriteAllText(fizzJson, "{\r\n  \"Version\": 2,\r\n  \"Mode\": \"Auto\",\r\n  \"Theme\": \"dark\"\r\n}");
+
+        var testApps = new[]
+        {
+            new AppInfo(Catalog.All.First(x => x.Name == "Echoa")),
+            new AppInfo(Catalog.All.First(x => x.Name == "Pulp")),
+            new AppInfo(Catalog.All.First(x => x.Name == "Fizz")),
+            new AppInfo(Catalog.All.First(x => x.Name == "Pour")),   // no settings.ini yet -> skipped safely
+        };
+        int count = ThemeSync.ApplyToApps(testApps, ThemeMode.Light, System.Drawing.Color.FromArgb(76, 168, 255), a => Path.Combine(syncDir, a.Def.Name));
+        Ok(count == 3, "ThemeSync updates the 3 apps with existing settings and skips missing ones (" + count + ")");
+        string echoaAfter = File.ReadAllText(echoaIni);
+        Ok(echoaAfter.Contains("theme=light") && echoaAfter.Contains("accent=#4CA8FF") && echoaAfter.Contains("volume=75") && echoaAfter.Contains("micmute=1") && echoaAfter.Contains("; Echoa settings"),
+            "ThemeSync updates Echoa theme & accent while keeping all other keys and comments");
+        string pulpAfter = File.ReadAllText(pulpIni);
+        Ok(pulpAfter.Contains("theme=light") && !pulpAfter.Contains("accent=") && pulpAfter.Contains("hotkey=Ctrl+Alt+V") && pulpAfter.Contains("maxitems=5000"),
+            "ThemeSync updates Pulp theme without adding unsupported accent key or touching other keys");
+        string fizzAfter = File.ReadAllText(fizzJson);
+        Ok(fizzAfter.Contains("\"Theme\": \"light\"") && fizzAfter.Contains("\"Mode\": \"Auto\""),
+            "ThemeSync updates Fizz settings.json Theme without touching other fields");
+
+        // 3. DebugInfo formatting and username/path sanitization
+        string crash = Path.Combine(home, "data", "crash.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(crash));
+        var crashLines = Enumerable.Range(1, 45).Select(i => $"[2026-12-02] Error {i} in C:\\Users\\SecretUser\\AppData\\Local\\Minibar\\file.txt").ToArray();
+        File.WriteAllLines(crash, crashLines);
+        var dbgApps = new[] { new AppInfo(Catalog.All[0]) { Exe = @"C:\Users\SecretUser\Apps\Echoa.exe", Version = "1.6.1", Running = true } };
+        var dbgDisps = new[] { new DisplayInfo { Name = "Odyssey G50SF", Width = 2560, Height = 1440, Hz = 180, Connection = "DisplayPort", Primary = true } };
+        string dbg = DebugInfo.Build("2.4.0", "Windows 11 24H2 (Build 26100)", dbgApps, dbgDisps, crash, @"C:\Users\SecretUser");
+        Ok(dbg.Contains("Minibar 2.4.0") && dbg.Contains("Echoa v1.6.1") && dbg.Contains("Odyssey G50SF"), "DebugInfo includes version, installed apps, and display summary");
+        Ok(!dbg.Contains("SecretUser") && dbg.Contains("%USERPROFILE%"), "DebugInfo sanitizes Windows username/profile paths");
+        Ok(dbg.Contains("Error 45") && !dbg.Contains("Error 10\r") && !dbg.Contains("Error 10\n"), "DebugInfo keeps only the last ~30 lines of crash.log");
     }
 }

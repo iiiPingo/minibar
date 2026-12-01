@@ -16,20 +16,51 @@ namespace Minibar
     {
         public string Repo, Tag, AssetUrl, AssetName, Published;   // Published = yyyy-MM-dd
         public string Problem;    // null = fine; otherwise why there's nothing to show ("Not on GitHub yet", "Offline", ...)
+        public string Body;       // release notes from GitHub (already fetched in releases/latest)
         public DateTime Checked;
 
         public Version Ver => Updater.ParseVersion(Tag);
         public string PageUrl => "https://github.com/iiiPingo/" + Repo + "/releases" + (Tag != null ? "/tag/" + Uri.EscapeDataString(Tag) : "");
         public string Label => Tag == null ? null : Tag.TrimStart('v', 'V');
 
-        // rel.<App>= repo|tag|asset url|asset name|published|problem
-        public string Pack() => string.Join("|", new[] { Repo, Tag, AssetUrl, AssetName, Published, Problem }.Select(x => (x ?? "").Replace("|", "/")));
+        static string PackBody(string b) => string.IsNullOrEmpty(b) ? "" : b.Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n").Replace("|", "/");
+        static string UnpackBody(string b)
+        {
+            if (string.IsNullOrEmpty(b)) return null;
+            var sb = new StringBuilder(b.Length);
+            for (int i = 0; i < b.Length; i++)
+            {
+                if (b[i] == '\\' && i + 1 < b.Length)
+                {
+                    char n = b[++i];
+                    sb.Append(n == 'r' ? '\r' : n == 'n' ? '\n' : n);
+                }
+                else sb.Append(b[i]);
+            }
+            return sb.ToString();
+        }
+
+        // rel.<App>= repo|tag|asset url|asset name|published|problem|body
+        public string Pack() => string.Join("|", new[]
+        {
+            (Repo ?? "").Replace("|", "/"),
+            (Tag ?? "").Replace("|", "/"),
+            (AssetUrl ?? "").Replace("|", "/"),
+            (AssetName ?? "").Replace("|", "/"),
+            (Published ?? "").Replace("|", "/"),
+            (Problem ?? "").Replace("|", "/"),
+            PackBody(Body)
+        });
         public static Release Unpack(string s)
         {
             var p = (s ?? "").Split('|');
             if (p.Length < 6) return null;
             string N(string x) => x.Length == 0 ? null : x;
-            return new Release { Repo = N(p[0]), Tag = N(p[1]), AssetUrl = N(p[2]), AssetName = N(p[3]), Published = N(p[4]), Problem = N(p[5]) };
+            return new Release
+            {
+                Repo = N(p[0]), Tag = N(p[1]), AssetUrl = N(p[2]), AssetName = N(p[3]), Published = N(p[4]), Problem = N(p[5]),
+                Body = p.Length > 6 ? UnpackBody(p[6]) : null
+            };
         }
     }
 
@@ -37,7 +68,7 @@ namespace Minibar
 
     static class Updater
     {
-        public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Minibar");
+        public static string Root => Settings.Sandbox != null ? Path.Combine(Settings.Sandbox, "local") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Minibar");
         public static string BackupRoot => Path.Combine(Root, "backup");
 
         // test hooks
@@ -137,16 +168,103 @@ namespace Minibar
         static string Json(string json, string key)
         {
             var m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
-            return m.Success ? Regex.Unescape(m.Groups[1].Value) : null;
+            return m.Success ? UnescapeJson(m.Groups[1].Value) : null;
+        }
+
+        static string UnescapeJson(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c != '\\' || i + 1 >= s.Length) { sb.Append(c); continue; }
+                char n = s[++i];
+                switch (n)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (i + 4 < s.Length && int.TryParse(s.Substring(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int code))
+                        { sb.Append((char)code); i += 4; }
+                        else sb.Append("\\u");
+                        break;
+                    default: sb.Append(n); break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        public static string CleanNotes(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return "";
+            var lines = body.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            var clean = new List<string>();
+            bool inFence = false;
+            foreach (var raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("```")) { inFence = !inFence; continue; }
+                if (line.Length == 0) { if (clean.Count > 0 && clean[clean.Count - 1].Length > 0) clean.Add(""); continue; }
+                if (Regex.IsMatch(line, @"^[-*_]{3,}$")) continue;
+                // strip heading markers
+                line = Regex.Replace(line, @"^#{1,6}\s+", "");
+                // bullet prefixes -> clean bullet
+                line = Regex.Replace(line, @"^[-*+]\s+", "\u2022 ");
+                // markdown links [text](url) -> text
+                line = Regex.Replace(line, @"\[([^\]]+)\]\([^)]+\)", "$1");
+                // inline code backticks & emphasis
+                line = line.Replace("`", "");
+                line = line.Replace("**", "").Replace("__", "");
+                line = Regex.Replace(line, @"(^|\s)\*([^\s*][^*]*?)\*(?=\s|$|[.,;:!?])", "$1$2");
+                line = Regex.Replace(line, @"\s{2,}", " ").Trim();
+                if (line.Length > 0) clean.Add(line);
+            }
+            while (clean.Count > 0 && clean[clean.Count - 1].Length == 0) clean.RemoveAt(clean.Count - 1);
+            return string.Join("\r\n", clean);
+        }
+
+        public static string PreviewNotes(string clean, int maxLines, int maxChars, out bool truncated)
+        {
+            truncated = false;
+            if (string.IsNullOrWhiteSpace(clean)) return "";
+            var lines = clean.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            var picked = new List<string>();
+            int chars = 0;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (picked.Count >= maxLines) { truncated = true; break; }
+                string l = lines[i];
+                int room = maxChars - chars;
+                if (room <= 0) { truncated = true; break; }
+                if (l.Length > room)
+                {
+                    l = l.Substring(0, Math.Max(1, room)).TrimEnd() + "…";
+                    picked.Add(l);
+                    truncated = true;
+                    break;
+                }
+                picked.Add(l);
+                chars += l.Length + 1;
+            }
+            if (!truncated && lines.Length > picked.Count) truncated = true;
+            return string.Join("\r\n", picked);
         }
 
         public static void Parse(string json, string app, Release r)
         {
             r.Tag = Json(json, "tag_name");
+            r.Body = Json(json, "body");
             string pub = Json(json, "published_at");
             if (pub != null && DateTime.TryParse(pub, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var dt))
                 r.Published = dt.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            var urls = Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"").Cast<Match>().Select(m => Regex.Unescape(m.Groups[1].Value)).ToList();
+            var urls = Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"").Cast<Match>().Select(m => UnescapeJson(m.Groups[1].Value)).ToList();
             string Name(string u) { try { return Uri.UnescapeDataString(u.Substring(u.LastIndexOf('/') + 1)); } catch { return u; } }
             string pick =
                 urls.FirstOrDefault(u => Name(u).EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && Name(u).IndexOf(app, StringComparison.OrdinalIgnoreCase) >= 0)

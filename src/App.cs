@@ -77,7 +77,7 @@ namespace Minibar
     // Installed with Minibar-Setup: keep the version in Windows' Installed apps list current after self-updates
     static class InstallInfo
     {
-        public const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Minibar";
+        public static string Key => Settings.Sandbox != null ? @"Software\Minibar-Sandbox\Uninstall" : @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Minibar";
         public static bool IsInstallDir(string dir)
         {
             try

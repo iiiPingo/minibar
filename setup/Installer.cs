@@ -19,7 +19,7 @@ namespace MinibarSetup
     // except by an uninstall where the user ticked "also delete".
     static class Inst
     {
-        public const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Minibar";
+        public static string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Minibar";
         public const string UninstallerName = "Uninstall Minibar.exe";
         public const string ExeName = "Minibar.exe";
 

@@ -129,11 +129,11 @@ namespace Minibar
 
     static class Apps
     {
-        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        static string RunKey => Settings.Sandbox != null ? @"Software\Minibar-Sandbox\Run" : @"Software\Microsoft\Windows\CurrentVersion\Run";
+        static string ApprovedKey => Settings.Sandbox != null ? @"Software\Minibar-Sandbox\StartupApproved" : @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-        public static string ProjectsRoot => Path.Combine(Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ?? @"C:\", "Claude Projects");
-        public static string Downloads => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        public static string ProjectsRoot => Settings.Sandbox != null ? Path.Combine(Settings.Sandbox, "projects") : Path.Combine(Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ?? @"C:\", "Claude Projects");
+        public static string Downloads => Settings.Sandbox != null ? Path.Combine(Settings.Sandbox, "downloads") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 
         // ------------------------------------------------------------ finding the exe
         public static string ExeFromCommand(string cmd)
@@ -258,7 +258,7 @@ namespace Minibar
             return false;
         }
 
-        public static string ProgramsDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+        public static string ProgramsDir => Settings.Sandbox != null ? Path.Combine(Settings.Sandbox, "programs") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
 
         // <App>.exe under C:\Claude Projects (a few levels deep, backups and .old.exe skipped) and Downloads\<App>
         // where installed apps go: beside Minibar's own folder when it has one (Downloads\Minibar -> Downloads\Pulp),
@@ -323,7 +323,7 @@ namespace Minibar
                 if (Directory.Exists(side) && !side.Equals(dl, StringComparison.OrdinalIgnoreCase)) Walk(side, 1);
             }
             catch { }
-            string progs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", d.Name);
+            string progs = Path.Combine(ProgramsDir, d.Name);
             if (Directory.Exists(progs)) Walk(progs, 1);
             // where Minibar found it before (Minibar may have moved: setup, a new folder), and its Start menu shortcut
             void Add(string f)

@@ -12,7 +12,7 @@ namespace Minibar
         const string Mark = "Added by Minibar";
         static readonly Dictionary<string, string> done = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        static string Folder => Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        static string Folder => Settings.Sandbox != null ? Path.Combine(Settings.Sandbox, "startmenu") : Environment.GetFolderPath(Environment.SpecialFolder.Programs);
         static string LinkFor(string name) => Path.Combine(Folder, name + ".lnk");
 
         // Make, fix or remove shortcuts to match what Minibar sees. Cheap when nothing changed.

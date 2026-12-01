@@ -20,6 +20,7 @@ namespace Minibar
         readonly SmoothScroller sc;
         int scroll => sc.Value;
         public Func<AppInfo, bool> AutoOn;
+        readonly HashSet<string> notesOpen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public UpdateList(float scale) : base(scale)
         {
@@ -37,7 +38,32 @@ namespace Minibar
 
         const TextFormatFlags Measure = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
         int TextW(Graphics g, string t, Font f) => TextRenderer.MeasureText(g, t, f, new Size(int.MaxValue, int.MaxValue), Measure).Width;
-        int RowH => S(84);
+        int BaseRowH => S(84);
+
+        string NotesText(AppInfo a, out bool expanded, out bool truncated)
+        {
+            expanded = notesOpen.Contains(a.Def.Name);
+            truncated = false;
+            var st = a.Found ? Updater.State(a) : UpdState.Unknown;
+            if (st != UpdState.Available && !expanded) return "";
+            string clean = Updater.CleanNotes(a.Rel?.Body);
+            if (string.IsNullOrWhiteSpace(clean)) return "";
+            if (expanded) { truncated = clean.Contains("\n") || clean.Length > 140; return clean; }
+            return Updater.PreviewNotes(clean, 2, 160, out truncated);
+        }
+
+        int NotesH(Graphics g, AppInfo a, int width)
+        {
+            string txt = NotesText(a, out bool expanded, out bool truncated);
+            if (string.IsNullOrEmpty(txt)) return 0;
+            int textW = Math.Max(S(120), width - S(70 + 18 + (truncated || expanded ? 78 : 0)));
+            var sz = TextRenderer.MeasureText(g, txt, fSmall, new Size(textW, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            int maxCollapsed = S(36);
+            int th = expanded ? sz.Height : Math.Min(sz.Height, maxCollapsed);
+            return Math.Max(S(20), th) + S(12);
+        }
+
+        int RowH(Graphics g, AppInfo a, int width) => BaseRowH + NotesH(g, a, width);
 
         static Color RowBg => Theme.Tile;
         static Color RowEdge => Theme.TileEdge;
@@ -52,9 +78,10 @@ namespace Minibar
             int y = -scroll, w = Width - S(12);
             foreach (var a in rows)
             {
-                var r = new Rectangle(0, y, w, RowH);
+                int rh = RowH(g, a, w);
+                var r = new Rectangle(0, y, w, rh);
                 if (r.Bottom >= 0 && r.Top <= Height) DrawRow(g, a, r);
-                y += RowH + S(8);
+                y += rh + S(8);
             }
             contentH = y + scroll;
             sc.DrawBar(g);
@@ -69,7 +96,7 @@ namespace Minibar
             Theme.Fill(g, rf, RowBg, S(12));
             Theme.Stroke(g, rf, RowEdge, S(12), Math.Max(1, s));
 
-            var ir = new Rectangle(r.X + S(18), r.Y + (r.Height - S(36)) / 2, S(36), S(36));
+            var ir = new Rectangle(r.X + S(18), r.Y + S(24), S(36), S(36));
             if (a.Def.Self) Theme.DrawLogo(g, ir);
             else if (a.Icon != null) Theme.DrawIcon(g, a.Icon, ir, a.Found ? 1f : 0.6f);
             else { Theme.Fill(g, ir, Theme.Field, S(9)); TextRenderer.DrawText(g, a.Def.Name.Substring(0, 1), fLetter, ir, Theme.Sub, Ux.C); }
@@ -97,7 +124,7 @@ namespace Minibar
             TextRenderer.DrawText(g, pill, fPill, pr, accent ? Theme.AccentText : Theme.Sub, Ux.C);
 
             // right side, laid out from the right edge
-            int right = r.Right - S(16), cy = r.Y + (r.Height - S(32)) / 2;
+            int right = r.Right - S(16), cy = r.Y + S(26);
             {
                 // auto-update switch
                 bool on = AutoOn?.Invoke(a) ?? false;
@@ -158,6 +185,25 @@ namespace Minibar
             if (gh == null) TextRenderer.DrawText(g, a.Error, fSmall, l2, Theme.Red, lf);
             else if (a.Note != null && DateTime.Now < a.NoteUntil) TextRenderer.DrawText(g, a.Note, fSmall, l2, Theme.AccentText, lf);
             else TextRenderer.DrawText(g, have + "   ·   " + gh, fSmall, l2, Theme.Dim, lf);
+
+            // optional "What's new" preview from GitHub release body
+            string notes = NotesText(a, out bool expanded, out bool truncated);
+            if (!string.IsNullOrEmpty(notes))
+            {
+                int ny = r.Y + S(74);
+                int linkW = (truncated || expanded) ? TextW(g, expanded ? "Show less" : "Read more", fSmall) + S(10) : 0;
+                int nw2 = Math.Max(S(120), r.Right - S(18) - x - (linkW > 0 ? linkW + S(8) : 0));
+                var nr = new Rectangle(x, ny, nw2, Math.Max(S(18), r.Bottom - S(10) - ny));
+                TextRenderer.DrawText(g, notes, fSmall, nr, Theme.Sub, TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                if (linkW > 0)
+                {
+                    string lbl = expanded ? "Show less" : "Read more";
+                    var lr = new Rectangle(r.Right - S(18) - linkW, ny - S(1), linkW, S(20));
+                    bool lh = Hov(a, "more");
+                    TextRenderer.DrawText(g, lbl, fSmall, lr, lh ? Theme.Text : Theme.AccentText, Ux.R);
+                    Hit(lr, "more", a);
+                }
+            }
         }
 
         // draws a ghost chip whose right edge is at `right`; returns its width
@@ -204,7 +250,16 @@ namespace Minibar
             if (sc.MouseUp(e)) return;
             if (e.Button != MouseButtons.Left) return;
             var h = HitAt(e.Location);
-            if (h != null) Act?.Invoke(h.Item3, h.Item2.Substring(h.Item2.IndexOf('#') + 1));
+            if (h == null) return;
+            string id = h.Item2.Substring(h.Item2.IndexOf('#') + 1);
+            if (id == "more")
+            {
+                if (!notesOpen.Remove(h.Item3.Def.Name)) notesOpen.Add(h.Item3.Def.Name);
+                sc.Fit();
+                Invalidate();
+                return;
+            }
+            Act?.Invoke(h.Item3, id);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)

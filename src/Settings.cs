@@ -46,6 +46,7 @@ namespace Minibar
         public readonly Dictionary<string, int> NightLevels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // nightscreen.<key>=0..100
         public bool NightFullscreen = false;             // nightfullscreen=1
         public bool SyncBrightness = false;              // syncbright=1
+        public bool AutoSyncTheme = false;               // autosynctheme=1
 
         public static Settings Load()
         {
@@ -87,6 +88,7 @@ namespace Minibar
                     else if (k.StartsWith("nightscreen.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) { if (int.TryParse(v, out int sl)) s.NightLevels[k.Substring(12)] = DisplayMath.Clamp(sl); }
                     else if (k.Equals("nightfullscreen", StringComparison.OrdinalIgnoreCase)) s.NightFullscreen = v == "1";
                     else if (k.Equals("syncbright", StringComparison.OrdinalIgnoreCase)) s.SyncBrightness = v == "1";
+                    else if (k.Equals("autosynctheme", StringComparison.OrdinalIgnoreCase)) s.AutoSyncTheme = v == "1";
                 }
             }
             catch (Exception ex) { Log.Crash(ex); }
@@ -99,6 +101,7 @@ namespace Minibar
             Accent = o.Accent; Theme = o.Theme; MinimizeToTray = o.MinimizeToTray; BrightnessTray = o.BrightnessTray; CheckUpdates = o.CheckUpdates; StartMenu = o.StartMenu;
             NightDim = o.NightDim; NightStart = o.NightStart; NightEnd = o.NightEnd; NightFadeMin = o.NightFadeMin;
             NightLevel = o.NightLevel; NightPerScreen = o.NightPerScreen; NightFullscreen = o.NightFullscreen; SyncBrightness = o.SyncBrightness;
+            AutoSyncTheme = o.AutoSyncTheme;
             AutoUpdate.Clear(); foreach (var a in o.AutoUpdate) AutoUpdate.Add(a);
             Located.Clear(); foreach (var kv in o.Located) Located[kv.Key] = kv.Value;
             RunCmd.Clear(); foreach (var kv in o.RunCmd) RunCmd[kv.Key] = kv.Value;
@@ -131,6 +134,7 @@ namespace Minibar
                 sb.AppendLine("nightperscreen=" + (NightPerScreen ? "1" : "0"));
                 sb.AppendLine("nightfullscreen=" + (NightFullscreen ? "1" : "0"));
                 sb.AppendLine("syncbright=" + (SyncBrightness ? "1" : "0"));
+                sb.AppendLine("autosynctheme=" + (AutoSyncTheme ? "1" : "0"));
                 if (LastCheck > DateTime.MinValue) sb.AppendLine("lastcheck=" + LastCheck.Ticks);
                 foreach (var a in AutoUpdate.OrderBy(k => k)) sb.AppendLine("auto." + a + "=1");
                 foreach (var kv in Releases.OrderBy(k => k.Key)) sb.AppendLine("rel." + kv.Key + "=" + kv.Value);

@@ -45,6 +45,7 @@ static class SideTest
                 Memory();
                 V230();
                 Stage1();
+                Stage2();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -163,6 +164,47 @@ static class SideTest
             "DDC/CI parser returns empty when VCP 0x60 is unsupported");
         var unknownCode = DdcCapabilities.ParseInputs("(vcp(60(3F)))");
         Ok(unknownCode.Count == 1 && !unknownCode[0].Name.Contains("0x") && !unknownCode[0].Name.Contains("3F"), "unknown input code never shows raw hex");
+    }
+
+    static void Stage2()
+    {
+        Console.WriteLine("Stage 2");
+        // Auto-sync theme off by default + settings.ini round-trip
+        var fresh = new Settings();
+        Ok(!fresh.AutoSyncTheme, "AutoSyncTheme off by default");
+        string keep = File.Exists(Settings.FilePath) ? File.ReadAllText(Settings.FilePath) : "";
+        try
+        {
+            var st = Settings.Load();
+            st.AutoSyncTheme = true; st.Save();
+            Ok(File.ReadAllText(Settings.FilePath).Contains("autosynctheme=1") && Settings.Load().AutoSyncTheme, "autosynctheme=1 saved and read back");
+            var cp = new Settings(); cp.CopyFrom(st);
+            Ok(cp.AutoSyncTheme, "CopyFrom copies AutoSyncTheme");
+        }
+        finally { File.WriteAllText(Settings.FilePath, keep); }
+
+        // Apps page Update all button + UpdateList What's new preview
+        var rig = Make();
+        var w = rig.W;
+        try
+        {
+            Updates(rig, 1);
+            w.UpdateAppsHeaderForTest();
+            Ok(!w.AppsUpdateAllBtnForTest.Visible, "Apps page: Update all hidden with only 1 update");
+            Updates(rig, 3);
+            w.UpdateAppsHeaderForTest();
+            Ok(w.AppsUpdateAllBtnForTest.Visible && w.AppsUpdateAllBtnForTest.Text == "Update all (3)", "Apps page: Update all (3) shown when 2+ updates ready", w.AppsUpdateAllBtnForTest.Text);
+
+            w.AppsForTest[0].Rel.Body = "## Highlights\n- **Added** `Night schedule`\n- Smooth catch-up\n- More improvements here";
+            w.ShowPageForTest(1);
+            Application.DoEvents();
+            using (var bmp = new Bitmap(w.UpdatesForTest.Width, w.UpdatesForTest.Height))
+            {
+                w.UpdatesForTest.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+            }
+            Ok(true, "UpdateList draws What's new preview without throwing");
+        }
+        finally { w.Dispose(); SideMenu.RunningHook = null; SideMenu.RefillPathHook = null; }
     }
 
     // ---------------------------------------------------------------- 2.3.0: brightness slider in the tray
@@ -1066,6 +1108,8 @@ static class SideTest
         Shot("10-memory", normalH, true);
         Shot("10-memory-smallest", minH, true);
         w.MemoryForTest.CleanNote = MemMath.CleanResult(22L << 30, (long)(18.4 * (1L << 30))); w.MemoryForTest.CleanGood = true;   // the themes show a Clean RAM result
+        w.AppsForTest[0].Rel.Body = "## What's new\n- **Cleaner output switcher** and quicker startup\n- Minor fixes and polish\n- Extra details if you click Read more";
+        w.UpdateAppsHeaderForTest();
         // every page in every theme
         foreach (var m in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
         {

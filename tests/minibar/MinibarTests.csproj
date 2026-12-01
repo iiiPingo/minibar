@@ -5,12 +5,17 @@
     <TargetFramework>net48</TargetFramework>
     <LangVersion>latest</LangVersion>
     <StartupObject>Test</StartupObject>
-    <Version>1.9.0</Version>
+    <Version>2.4.0</Version>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
-    <FrameworkPathOverride>/usr/lib/mono/4.8-api</FrameworkPathOverride>
     <DebugType>none</DebugType>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OS)' != 'Windows_NT' And Exists('/usr/lib/mono/4.8-api')">
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <FrameworkPathOverride>/usr/lib/mono/4.8-api</FrameworkPathOverride>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
@@ -22,5 +27,6 @@
     <EmbeddedResource Include="..\..\src\fonts\Lexend-Medium.ttf" LogicalName="fonts.Lexend-Medium.ttf" />
     <EmbeddedResource Include="..\..\src\fonts\Lexend-Bold.ttf" LogicalName="fonts.Lexend-Bold.ttf" />
     <EmbeddedResource Include="..\..\src\minibar.ico" LogicalName="minibar.ico" />
+    <EmbeddedResource Include="..\..\src\appicons\*.png" LogicalName="appicon.%(Filename).png" />
   </ItemGroup>
 </Project>
