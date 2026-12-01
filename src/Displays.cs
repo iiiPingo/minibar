@@ -25,6 +25,128 @@ namespace Minibar
         public List<int> RefreshRates = new List<int>();
         public List<InputOption> Inputs = new List<InputOption>();
         public int CurrentInput = -1;
+
+        public DisplayInfo Clone() => new DisplayInfo
+        {
+            Key = Key, Name = Name, Primary = Primary, Internal = Internal, Connection = Connection,
+            Width = Width, Height = Height, Hz = Hz, Scale = Scale, Bounds = Bounds,
+            State = State, Brightness = Brightness, Why = Why,
+            RefreshRates = RefreshRates != null ? new List<int>(RefreshRates) : new List<int>(),
+            Inputs = Inputs != null ? new List<InputOption>(Inputs) : new List<InputOption>(),
+            CurrentInput = CurrentInput
+        };
+    }
+
+    // Single shared live brightness & display state observed by both Displays page and Tray flyout.
+    sealed class DisplayStateStore
+    {
+        struct WriteStamp { public int Pct; public long TimeMs; }
+        public const int SettleGraceMs = 4500;
+
+        readonly List<DisplayInfo> displays = new List<DisplayInfo>();
+        readonly Dictionary<string, WriteStamp> writes = new Dictionary<string, WriteStamp>(StringComparer.OrdinalIgnoreCase);
+        public DateTime LastRefreshUtc { get; private set; } = DateTime.MinValue;
+
+        public IReadOnlyList<DisplayInfo> Displays => displays;
+
+        public List<DisplayInfo> Snapshot() => displays.Select(d => d.Clone()).ToList();
+
+        public bool NeedsRefresh(DateTime nowUtc, int maxAgeSeconds = 8) =>
+            displays.Count == 0 || displays.Any(d => d.State == BrightState.Reading) || (nowUtc - LastRefreshUtc).TotalSeconds >= maxAgeSeconds;
+
+        public void MergeScanned(List<DisplayInfo> scanned, DateTime nowUtc)
+        {
+            LastRefreshUtc = nowUtc;
+            var merged = new List<DisplayInfo>();
+            if (scanned != null)
+            {
+                foreach (var src in scanned)
+                {
+                    var d = src.Clone();
+                    var was = displays.Find(x => string.Equals(x.Key, d.Key, StringComparison.OrdinalIgnoreCase));
+                    if (was != null)
+                    {
+                        if (d.State == BrightState.Reading && d.Brightness < 0 && was.State == BrightState.Ok && was.Brightness >= 0)
+                        {
+                            d.State = BrightState.Ok;
+                            d.Brightness = was.Brightness;
+                        }
+                        if (d.RefreshRates.Count == 0 && was.RefreshRates.Count > 0)
+                            d.RefreshRates = new List<int>(was.RefreshRates);
+                        if (!d.Internal && d.Inputs.Count == 0 && was.Inputs.Count > 0)
+                        {
+                            d.Inputs = new List<InputOption>(was.Inputs);
+                            d.CurrentInput = was.CurrentInput;
+                        }
+                    }
+                    merged.Add(d);
+                }
+            }
+            displays.Clear();
+            displays.AddRange(merged);
+        }
+
+        public void ReplaceForTest(List<DisplayInfo> list)
+        {
+            displays.Clear();
+            writes.Clear();
+            if (list != null) displays.AddRange(list.Select(d => d.Clone()));
+            LastRefreshUtc = DateTime.UtcNow;
+        }
+
+        public void RecordWrite(string key, int pct, long nowMs)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            pct = DisplayMath.Clamp(pct);
+            writes[key] = new WriteStamp { Pct = pct, TimeMs = nowMs };
+            var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (d != null && d.State == BrightState.Ok) d.Brightness = pct;
+        }
+
+        public int MergeBrightnessRead(string key, int pct, string why, long nowMs)
+        {
+            var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (pct < 0)
+            {
+                writes.Remove(key);
+                if (d != null) { d.State = BrightState.Unavailable; d.Why = why; }
+                return -1;
+            }
+            pct = DisplayMath.Clamp(pct);
+            int effective = pct;
+            if (writes.TryGetValue(key, out var st))
+            {
+                long age = nowMs - st.TimeMs;
+                if ((age >= 0 && age < SettleGraceMs) || Math.Abs(pct - st.Pct) <= 1)
+                    effective = st.Pct;
+                else
+                    writes.Remove(key);
+            }
+            if (d != null) { d.State = BrightState.Ok; d.Why = null; d.Brightness = effective; }
+            return effective;
+        }
+
+        public void MarkFailed(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            writes.Remove(key);
+            var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (d != null) { d.State = BrightState.Unavailable; d.Why = d.Internal ? "WMI" : "DDC/CI"; }
+        }
+
+        public void SetInputs(string key, List<InputOption> opts, int current)
+        {
+            var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (d == null) return;
+            d.Inputs = opts != null ? new List<InputOption>(opts) : new List<InputOption>();
+            d.CurrentInput = current;
+        }
+
+        public void SetRate(string key, int hz)
+        {
+            var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (d != null) d.Hz = hz;
+        }
     }
 
     // ---------------------------------------------------------------- pure logic (tested off Windows)
@@ -40,7 +162,7 @@ namespace Minibar
         {
             pct = Clamp(pct);
             if (max <= min) return min;
-            return (uint)(min + Math.Round((max - min) * pct / 100.0));
+            return (uint)(min + Math.Round((max - min) * pct / 100.0, MidpointRounding.AwayFromZero));
         }
 
         public static int ToPercent(uint raw, uint min, uint max)
@@ -48,7 +170,7 @@ namespace Minibar
             if (max <= min) return 0;
             if (raw <= min) return 0;
             if (raw >= max) return 100;
-            return Clamp((int)Math.Round((raw - min) * 100.0 / (max - min)));
+            return Clamp((int)Math.Round((raw - min) * 100.0 / (max - min), MidpointRounding.AwayFromZero));
         }
 
         // dmDisplayFrequency is 0 or 1 when the driver uses its default: then the path's exact rate, rounded
@@ -253,7 +375,7 @@ namespace Minibar
 
         // every active display. Runs on the display worker thread, switched to per-monitor DPI awareness
         // for the call, so GetDpiForMonitor gives each monitor's own scale (not the system's).
-        public static List<Found> Scan()
+        public static List<Found> Scan(bool includeRates = true)
         {
             IntPtr old = IntPtr.Zero;
             try { old = SetThreadDpiAwarenessContext(new IntPtr(-4) /* PER_MONITOR_AWARE_V2 */); } catch { }
@@ -280,7 +402,7 @@ namespace Minibar
                     if (EnumDisplaySettings(mi.szDevice, -1 /* ENUM_CURRENT_SETTINGS */, ref dm))
                     {
                         d.Width = dm.dmPelsWidth; d.Height = dm.dmPelsHeight; freq = dm.dmDisplayFrequency;
-                        d.RefreshRates = SupportedRates(mi.szDevice, dm);
+                        if (includeRates) d.RefreshRates = SupportedRates(mi.szDevice, dm);
                     }
                     else { d.Width = d.Bounds.Width; d.Height = d.Bounds.Height; }
                     try { if (GetDpiForMonitor(h, 0 /* MDT_EFFECTIVE_DPI */, out uint dx, out _) == 0) d.Scale = DisplayMath.ScalePercent(dx); } catch { }
@@ -402,8 +524,11 @@ namespace Minibar
             }, false);
         }
 
+        public static int CapsQueryCountForTest;
+
         public static List<InputOption> DdcReadCapabilitiesInputs(IntPtr hMon)
         {
+            CapsQueryCountForTest++;
             try
             {
                 return WithPhysical(hMon, h =>
@@ -517,7 +642,7 @@ namespace Minibar
     // display, so a slow monitor never builds up a backlog. Results are handed to `post` (the UI thread).
     sealed class DisplayService : IDisposable
     {
-        sealed class Slot { public IntPtr HMon; public bool Internal; public string DevicePath, WmiInstance; public int Method = -1; public bool Dead; public List<InputOption> Inputs; public bool CapsChecked; }
+        sealed class Slot { public IntPtr HMon; public bool Internal; public string DevicePath, WmiInstance; public int Method = -1; public bool Dead; }
 
         readonly Action<Action> post;
         readonly object gate = new object();
@@ -525,10 +650,19 @@ namespace Minibar
         readonly Dictionary<string, int> pendingSet = new Dictionary<string, int>();
         readonly Dictionary<string, int> pendingInput = new Dictionary<string, int>();
         readonly Dictionary<string, Slot> slots = new Dictionary<string, Slot>();   // worker thread only
+        readonly Dictionary<string, List<InputOption>> capsCache = new Dictionary<string, List<InputOption>>(StringComparer.OrdinalIgnoreCase);   // worker thread only
         Thread th;
         int scanGen;          // newest refresh asked for
         int doneGen;          // newest refresh the worker ran
+        bool wantRatesAndInputs = true;
+        bool wantForceCaps;
         volatile bool stop, quitWhenIdle;
+
+#pragma warning disable CS0649
+        public Func<bool, List<DisplayNative.Found>> ScanHookForTest;
+        public Func<string, int> BrightnessReadHookForTest;
+        public Func<IntPtr, List<InputOption>> CapsReadHookForTest;
+#pragma warning restore CS0649
 
         public event Action<int, List<DisplayInfo>> Scanned;            // gen, displays (Reading state)
         public event Action<int, string, int, string> BrightnessRead;   // gen, key, percent or -1, why when -1
@@ -547,10 +681,17 @@ namespace Minibar
             th.Start();
         }
 
-        public int Refresh()
+        public int Refresh() => Refresh(true, false);
+
+        public int Refresh(bool includeRatesAndInputs, bool forceCapabilities = false)
         {
             int g;
-            lock (gate) { g = ++scanGen; }
+            lock (gate)
+            {
+                g = ++scanGen;
+                wantRatesAndInputs = includeRatesAndInputs;
+                if (forceCapabilities) wantForceCaps = true;
+            }
             Ensure();
             wake.Set();
             return g;
@@ -585,15 +726,17 @@ namespace Minibar
                         // brightness writes first (the slider is what he's looking at), newest value only
                         KeyValuePair<string, int>? w = null, inp = null;
                         int g;
+                        bool doRatesInputs = false, doForceCaps = false;
                         lock (gate)
                         {
                             if (pendingSet.Count > 0) { var f = pendingSet.First(); pendingSet.Remove(f.Key); w = f; }
                             else if (pendingInput.Count > 0) { var f = pendingInput.First(); pendingInput.Remove(f.Key); inp = f; }
                             g = scanGen;
+                            if (g != doneGen && w == null && inp == null) { doRatesInputs = wantRatesAndInputs; doForceCaps = wantForceCaps; wantForceCaps = false; }
                         }
                         if (w != null) { Write(w.Value.Key, w.Value.Value); continue; }
                         if (inp != null) { WriteInput(inp.Value.Key, inp.Value.Value); continue; }
-                        if (g != doneGen && !quitWhenIdle) { doneGen = g; RunScan(g); continue; }
+                        if (g != doneGen && !quitWhenIdle) { doneGen = g; RunScan(g, doRatesInputs, doForceCaps); continue; }
                         break;
                     }
                     if (quitWhenIdle) return;
@@ -604,10 +747,10 @@ namespace Minibar
 
         bool Stale(int g) { if (quitWhenIdle) return true; lock (gate) return g != scanGen; }
 
-        void RunScan(int g)
+        void RunScan(int g, bool includeRatesAndInputs, bool forceCaps)
         {
             List<DisplayNative.Found> found;
-            try { found = DisplayNative.Scan(); }
+            try { found = ScanHookForTest != null ? ScanHookForTest(includeRatesAndInputs) : DisplayNative.Scan(includeRatesAndInputs); }
             catch (Exception ex) { Log.Crash(ex); found = new List<DisplayNative.Found>(); }
             var old = new Dictionary<string, Slot>(slots);
             slots.Clear();
@@ -620,43 +763,55 @@ namespace Minibar
                     HMon = f.HMonitor, Internal = f.Info.Internal, DevicePath = f.DevicePath,
                     // same monitor still there: remember which way worked
                     WmiInstance = same ? was.WmiInstance : null,
-                    Method = same ? was.Method : -1,
-                    Inputs = same ? was.Inputs : null,
-                    CapsChecked = same && was.CapsChecked
+                    Method = same ? was.Method : -1
                 };
             }
             var infos = found.Select(f => f.Info).ToList();
             post(() => Scanned?.Invoke(g, infos));
+
+            // Pass 1: read brightness for all screens first so sliders appear immediately
             foreach (var d in infos)
             {
                 if (Stale(g)) return;
-                // a waiting slider value goes before the next (slow) read
-                bool writes; lock (gate) writes = pendingSet.Count > 0;
-                if (writes)
-                {
-                    KeyValuePair<string, int>[] ws;
-                    lock (gate) { ws = pendingSet.ToArray(); pendingSet.Clear(); }
-                    foreach (var w in ws) Write(w.Key, w.Value);
-                }
-                string why;
-                int pct = Read(d.Key, out why);
+                FlushPendingWrites();
+                string why = null;
+                int pct = BrightnessReadHookForTest != null ? BrightnessReadHookForTest(d.Key) : Read(d.Key, out why);
                 string key = d.Key;
                 post(() => BrightnessRead?.Invoke(g, key, pct, why));
-                if (!Stale(g) && slots.TryGetValue(key, out var slot) && !slot.Internal)
+            }
+
+            // Pass 2 (Displays page only): asynchronously read and cache slow DDC/CI VCP 0x60 input capabilities
+            if (!includeRatesAndInputs) return;
+            foreach (var d in infos)
+            {
+                if (Stale(g)) return;
+                FlushPendingWrites();
+                string key = d.Key;
+                if (!slots.TryGetValue(key, out var slot) || slot.Internal) continue;
+                string cacheKey = !string.IsNullOrEmpty(slot.DevicePath) ? slot.DevicePath : key;
+                if (forceCaps || !capsCache.TryGetValue(cacheKey, out var opts))
                 {
-                    if (!slot.CapsChecked)
-                    {
-                        slot.CapsChecked = true;
-                        slot.Inputs = Brightness.DdcReadCapabilitiesInputs(slot.HMon);
-                    }
-                    if (slot.Inputs != null && slot.Inputs.Count > 1)
-                    {
-                        int cur = Brightness.DdcReadCurrentInput(slot.HMon);
-                        var opts = slot.Inputs;
-                        post(() => InputsRead?.Invoke(g, key, opts, cur));
-                    }
+                    opts = CapsReadHookForTest != null ? CapsReadHookForTest(slot.HMon) : Brightness.DdcReadCapabilitiesInputs(slot.HMon);
+                    capsCache[cacheKey] = opts ?? new List<InputOption>();
+                }
+                if (!Stale(g) && opts != null && opts.Count > 1)
+                {
+                    int cur = CapsReadHookForTest != null ? opts[0].Code : Brightness.DdcReadCurrentInput(slot.HMon);
+                    var copy = new List<InputOption>(opts);
+                    post(() => InputsRead?.Invoke(g, key, copy, cur));
                 }
             }
+        }
+
+        void FlushPendingWrites()
+        {
+            KeyValuePair<string, int>[] ws = null;
+            lock (gate)
+            {
+                if (pendingSet.Count > 0) { ws = pendingSet.ToArray(); pendingSet.Clear(); }
+            }
+            if (ws == null) return;
+            foreach (var w in ws) Write(w.Key, w.Value);
         }
 
         int Read(string key, out string why)

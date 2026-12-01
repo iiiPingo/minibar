@@ -9,148 +9,6 @@ using System.Windows.Forms;
 
 namespace Minibar
 {
-    // Master brightness slider shown when Sync brightness is on and 2+ displays are present.
-    class SyncSliderCard : MbControl
-    {
-        public event Action<int> Changed;
-        readonly Font fLabel, fPct, fSun;
-        readonly Coalescer co = new Coalescer();
-        readonly Timer tick = new Timer { Interval = 25 };
-        readonly Stopwatch clock = Stopwatch.StartNew();
-        int pct = 50;
-        bool drag, hover;
-
-        public SyncSliderCard(float scale) : base(scale)
-        {
-            SetStyle(ControlStyles.Selectable, true);
-            fLabel = Theme.UiSemi(10f);
-            fPct = Theme.UiSemi(10f);
-            fSun = new Font(Theme.IconFont, 12f);
-            Height = S(48);
-            tick.Tick += (o, e) => Pump(false);
-        }
-
-        public int Value
-        {
-            get => pct;
-            set { pct = DisplayMath.Clamp(value); co.Reset(); Invalidate(); }
-        }
-
-        int CardW => Math.Max(S(100), Width - S(12));
-        Rectangle Track => new Rectangle(S(18 + 30 + 92), Height / 2 - S(2), Math.Max(S(60), CardW - S(18 + 30 + 92 + 18 + 50)), S(4));
-        Rectangle HitRect { get { var t = Track; return new Rectangle(t.X - S(10), t.Y - S(14), t.Width + S(20), t.Height + S(28)); } }
-
-        void SetVal(int v)
-        {
-            v = DisplayMath.Clamp(v);
-            if (pct == v) return;
-            pct = v;
-            Invalidate();
-            var pushed = co.Push(v, clock.ElapsedMilliseconds);
-            if (pushed != null) Changed?.Invoke(pushed.Value);
-            if (!tick.Enabled) tick.Start();
-        }
-
-        void Pump(bool final)
-        {
-            if (!co.HasPending) { if (!drag) tick.Stop(); return; }
-            var v = final ? co.Flush(clock.ElapsedMilliseconds) : co.Tick(clock.ElapsedMilliseconds);
-            if (v != null) Changed?.Invoke(v.Value);
-            if (!co.HasPending && !drag) tick.Stop();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.Clear(BackColor);
-            var rf = new RectangleF(0.5f, 0.5f, CardW - 1, Height - 1);
-            Theme.Fill(g, rf, Theme.Tile, S(10));
-            Theme.Stroke(g, rf, Focused ? Theme.FocusEdge : Theme.TileEdge, S(10), Math.Max(1, s));
-
-            TextRenderer.DrawText(g, "\uE706", fSun, new Rectangle(S(14), (Height - S(24)) / 2, S(24), S(24)), Theme.AccentText, Ux.C);
-            TextRenderer.DrawText(g, "All displays", fLabel, new Rectangle(S(44), 0, S(90), Height), Theme.Text, Ux.L);
-
-            var t = Track;
-            Theme.Fill(g, t, Theme.Track, t.Height / 2f);
-            float fx = t.X + t.Width * pct / 100f;
-            Theme.Fill(g, new RectangleF(t.X, t.Y, Math.Max(t.Height, fx - t.X), t.Height), Theme.Accent, t.Height / 2f);
-            var c = new PointF(fx, t.Y + t.Height / 2f);
-            Theme.Disc(g, c, S(9), Theme.Knob);
-            if (Theme.Hairline != Color.Empty) using (var kp = new Pen(Theme.Hairline, Math.Max(1, s))) g.DrawEllipse(kp, c.X - S(9), c.Y - S(9), S(18), S(18));
-            Theme.Disc(g, c, drag || hover ? S(6) : S(5), Theme.Accent);
-            TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(CardW - S(16) - S(46), 0, S(46), Height), Theme.Text, Ux.R);
-        }
-
-        int PctAt(int x) { var t = Track; return DisplayMath.Clamp((int)Math.Round((x - t.X) * 100.0 / Math.Max(1, t.Width))); }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            Focus();
-            if (e.Button != MouseButtons.Left || !HitRect.Contains(e.Location)) return;
-            drag = true; Capture = true;
-            SetVal(PctAt(e.X));
-            Invalidate();
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            if (drag) { SetVal(PctAt(e.X)); return; }
-            bool h = HitRect.Contains(e.Location);
-            if (h != hover) { hover = h; Cursor = h ? Cursors.Hand : Cursors.Default; Invalidate(); }
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            base.OnMouseUp(e);
-            if (!drag) return;
-            SetVal(PctAt(e.X));
-            drag = false; Capture = false;
-            Pump(true);
-            Invalidate();
-        }
-
-        protected override void OnMouseCaptureChanged(EventArgs e)
-        {
-            base.OnMouseCaptureChanged(e);
-            if (drag && !Capture) { drag = false; Pump(true); Invalidate(); }
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            if (hover && !drag) { hover = false; Cursor = Cursors.Default; Invalidate(); }
-        }
-
-        protected override void OnMouseWheel(MouseEventArgs e)
-        {
-            base.OnMouseWheel(e);
-            if (!HitRect.Contains(e.Location)) return;
-            int step = (int)Math.Round(e.Delta / 120.0 * 5);
-            if (step == 0) step = Math.Sign(e.Delta);
-            SetVal(pct + step);
-            Pump(true);
-        }
-
-        protected override bool IsInputKey(Keys k) => k == Keys.Left || k == Keys.Right || base.IsInputKey(k);
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            base.OnKeyDown(e);
-            if (e.KeyCode == Keys.Left) { SetVal(pct - 1); Pump(true); e.Handled = true; }
-            else if (e.KeyCode == Keys.Right) { SetVal(pct + 1); Pump(true); e.Handled = true; }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) tick.Dispose();
-            base.Dispose(disposing);
-        }
-    }
-
     // Expanded card when Night schedule is turned on: times, fade pills, night brightness (with optional per-screen),
     // pause-in-fullscreen switch, and manual-override pause / Resume state.
     class NightScheduleCard : MbControl
@@ -190,18 +48,24 @@ namespace Minibar
             if (statusText == status && canResume == resumable) return;
             statusText = status;
             canResume = resumable;
+            UpdateHeight();
             Invalidate();
         }
 
         bool ShowPerScreenToggle => displays.Count(d => d.State == BrightState.Ok) >= 2 || displays.Count >= 2;
         bool ShowPerScreenRows => st.NightPerScreen && ShowPerScreenToggle;
+        bool WrapFade => CardW - S(40) < S(548);
+        bool WrapFullscreenStatus => CardW - S(40) < S(520);
 
         public int PreferredHeight
         {
             get
             {
-                int perRows = ShowPerScreenRows ? displays.Count * S(28) + S(4) : 0;
-                return S(12) + S(30) + S(8) + S(30) + perRows + S(8) + S(38) + S(10);
+                int row1H = WrapFade ? S(30) + S(12) + S(28) : S(30);
+                int perRows = ShowPerScreenRows ? S(10) + displays.Count * S(32) : 0;
+                int fullH = WrapFullscreenStatus ? S(38) + S(10) + S(26) : S(38);
+                // top pad 16 + row1 + gap 16 + night level row 30 + per-screen + gap 14 + divider 1 + gap 14 + fullscreen + bottom pad 16
+                return S(16) + row1H + S(16) + S(30) + perRows + S(14) + 1 + S(14) + fullH + S(16);
             }
         }
 
@@ -211,7 +75,7 @@ namespace Minibar
             if (Height != h) { Height = h; LayoutChanged?.Invoke(); }
         }
 
-        int CardW => Math.Max(S(200), Width - S(12));
+        int CardW => Math.Max(S(240), Width - S(12));
 
         static int TextW(Graphics g, string t, Font f) =>
             TextRenderer.MeasureText(g, t, f, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
@@ -230,105 +94,140 @@ namespace Minibar
             Theme.Fill(g, rf, Theme.Tile, S(12));
             Theme.Stroke(g, rf, Theme.TileEdge, S(12), Math.Max(1, s));
 
-            int x0 = S(16), right = cw - S(16), y = S(12);
+            int x0 = S(20), right = cw - S(20), y = S(16);
 
-            // Row 1: From [ - ] 22:00 [ + ]  to  [ - ] 07:00 [ + ]        Fade  [Instant] [15 min] [30 min]
+            // Row 1: From [ - ] 22:00 [ + ]  to  [ - ] 07:00 [ + ]   |   Fade  [Instant] [15 min] [30 min]
             int cx = x0;
-            TextRenderer.DrawText(g, "From", fBody, new Rectangle(cx, y, S(36), S(28)), Theme.Sub, Ux.L);
-            cx += S(38);
-            cx += DrawTimeStepper(g, cx, y, "start", st.NightStart) + S(8);
+            TextRenderer.DrawText(g, "From", fBody, new Rectangle(cx, y, S(38), S(28)), Theme.Sub, Ux.L);
+            cx += S(40);
+            cx += DrawTimeStepper(g, cx, y, "start", st.NightStart) + S(10);
             TextRenderer.DrawText(g, "to", fBody, new Rectangle(cx, y, S(18), S(28)), Theme.Sub, Ux.C);
-            cx += S(22);
+            cx += S(24);
             DrawTimeStepper(g, cx, y, "end", st.NightEnd);
 
-            // Fade pills from the right edge
             var fades = new[] { Tuple.Create(0, "Instant"), Tuple.Create(15, "15 min"), Tuple.Create(30, "30 min") };
-            int rx = right;
-            for (int i = fades.Length - 1; i >= 0; i--)
+            if (WrapFade)
             {
-                int fm = fades[i].Item1;
-                string label = fades[i].Item2;
-                int pw = TextW(g, label, fPill) + S(18);
-                var pr = new Rectangle(rx - pw, y + S(1), pw, S(26));
-                string id = "fade:" + fm;
-                bool sel = st.NightFadeMin == fm, hov = hoverId == id;
-                Theme.Fill(g, pr, sel ? Theme.Accent : hov ? Theme.BtnHover : Theme.Btn, S(6));
-                if (!sel && Theme.Hairline != Color.Empty)
-                    Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1), Theme.Hairline, S(6), Math.Max(1, s));
-                TextRenderer.DrawText(g, label, sel ? fSemi : fPill, pr, sel ? Theme.Ink : Theme.Text, Ux.C);
-                hits.Add(Tuple.Create(pr, id));
-                rx = pr.X - S(6);
+                y += S(30) + S(12);
+                int fx = x0;
+                TextRenderer.DrawText(g, "Fade", fBody, new Rectangle(fx, y, S(38), S(28)), Theme.Sub, Ux.L);
+                fx += S(44);
+                foreach (var fd in fades)
+                {
+                    int pw = TextW(g, fd.Item2, fPill) + S(20);
+                    DrawFadePill(g, new Rectangle(fx, y + S(1), pw, S(26)), fd.Item1, fd.Item2);
+                    fx += pw + S(8);
+                }
+                y += S(28);
             }
-            TextRenderer.DrawText(g, "Fade", fBody, new Rectangle(rx - S(36), y, S(34), S(28)), Theme.Sub, Ux.R);
+            else
+            {
+                int rx = right;
+                for (int i = fades.Length - 1; i >= 0; i--)
+                {
+                    int pw = TextW(g, fades[i].Item2, fPill) + S(20);
+                    DrawFadePill(g, new Rectangle(rx - pw, y + S(1), pw, S(26)), fades[i].Item1, fades[i].Item2);
+                    rx -= pw + S(6);
+                }
+                TextRenderer.DrawText(g, "Fade", fBody, new Rectangle(rx - S(42), y, S(38), S(28)), Theme.Sub, Ux.R);
+                y += S(30);
+            }
 
-            y += S(38);
+            y += S(16);
 
             // Row 2: Night brightness slider + % + Set per screen toggle
-            int perW = ShowPerScreenToggle ? TextW(g, st.NightPerScreen ? "One level for all" : "Set per screen", fSmall) + S(18) : 0;
+            int perW = ShowPerScreenToggle ? TextW(g, st.NightPerScreen ? "One level for all" : "Set per screen", fSmall) + S(20) : 0;
             if (ShowPerScreenToggle)
             {
                 string pl = st.NightPerScreen ? "One level for all" : "Set per screen";
-                var pr = new Rectangle(right - perW, y + S(2), perW, S(24));
+                var pr = new Rectangle(right - perW, y + S(2), perW, S(26));
                 bool hov = hoverId == "perscreen";
                 Theme.Fill(g, pr, st.NightPerScreen ? Color.FromArgb(40, Theme.Accent) : hov ? Theme.Hover : Theme.Chip, S(6));
+                if (!st.NightPerScreen && Theme.Hairline != Color.Empty)
+                    Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1), Theme.Hairline, S(6), Math.Max(1, s));
                 TextRenderer.DrawText(g, pl, fSmall, pr, st.NightPerScreen ? Theme.AccentText : Theme.Sub, Ux.C);
                 hits.Add(Tuple.Create(pr, "perscreen"));
             }
 
-            TextRenderer.DrawText(g, "Night brightness", fBody, new Rectangle(x0, y, S(112), S(28)), Theme.Text, Ux.L);
-            int sliderLeft = x0 + S(118);
-            int pctRight = right - (perW > 0 ? perW + S(10) : 0);
-            int pctW = S(42);
-            var track = new Rectangle(sliderLeft, y + S(12), Math.Max(S(60), pctRight - pctW - sliderLeft - S(8)), S(4));
+            TextRenderer.DrawText(g, "Night brightness", fBody, new Rectangle(x0, y, S(118), S(28)), Theme.Text, Ux.L);
+            int sliderLeft = x0 + S(124);
+            int pctRight = right - (perW > 0 ? perW + S(14) : 0);
+            int pctW = S(44);
+            var track = new Rectangle(sliderLeft, y + S(12), Math.Max(S(60), pctRight - pctW - sliderLeft - S(10)), S(4));
             DrawSlider(g, track, st.NightLevel, "", pctRight - pctW, y, pctW);
             y += S(30);
 
             // Optional per-screen rows
             if (ShowPerScreenRows)
             {
-                y += S(4);
+                y += S(10);
                 foreach (var d in displays)
                 {
                     int nl = DimSchedule.NightTargetFor(st, d.Key);
-                    TextRenderer.DrawText(g, d.Name, fSmall, new Rectangle(x0 + S(12), y, S(130), S(24)), Theme.Sub, Ux.L);
-                    var dt = new Rectangle(x0 + S(148), y + S(10), Math.Max(S(60), right - S(48) - (x0 + S(148))), S(4));
-                    DrawSlider(g, dt, nl, d.Key, right - S(42), y - S(2), S(42));
-                    y += S(28);
+                    TextRenderer.DrawText(g, d.Name, fSmall, new Rectangle(x0 + S(12), y + S(2), S(142), S(24)), Theme.Sub, Ux.L);
+                    var dt = new Rectangle(x0 + S(162), y + S(12), Math.Max(S(60), right - S(52) - (x0 + S(162))), S(4));
+                    DrawSlider(g, dt, nl, d.Key, right - S(44), y, S(44));
+                    y += S(32);
                 }
             }
 
-            y += S(8);
+            y += S(14);
+            using (var pen = new Pen(Theme.Divider, Math.Max(1, s))) g.DrawLine(pen, x0, y, right, y);
+            y += 1 + S(14);
 
-            // Row 4: Pause in fullscreen toggle + right status/hint
-            var swRect = new RectangleF(x0, y + S(2), S(36), S(18));
+            // Row 3: Pause in fullscreen toggle + status / Resume on right (or cleanly below when narrow)
+            var swRect = new RectangleF(x0, y + S(3), S(38), S(20));
             bool swOn = st.NightFullscreen, swHov = hoverId == "fullscreen";
             if (swOn) Theme.Fill(g, swRect, swHov ? Theme.AccentHover : Theme.Accent, swRect.Height / 2);
             else { if (swHov) Theme.Fill(g, swRect, Theme.Hover, swRect.Height / 2); Theme.Stroke(g, swRect, swHov ? Theme.Text : Theme.Sub, swRect.Height / 2, Math.Max(1, s)); }
-            float kd = swOn ? S(12) : S(10);
-            float kx = swOn ? swRect.Right - S(3) - kd : swRect.X + S(4);
+            float kd = swOn ? S(13) : S(11);
+            float kx = swOn ? swRect.Right - S(3.5f) - kd : swRect.X + S(4.5f);
             Theme.Disc(g, new PointF(kx + kd / 2, swRect.Y + swRect.Height / 2), kd / 2, swOn ? Theme.Ink : Theme.Sub);
-            TextRenderer.DrawText(g, "Pause in fullscreen", fBody, new Rectangle(x0 + S(44), y, S(140), S(20)), Theme.Text, Ux.L);
-            TextRenderer.DrawText(g, "Waits while gaming or watching videos", fSmall, new Rectangle(x0 + S(44), y + S(19), S(245), S(16)), Theme.Dim, Ux.L);
-            hits.Add(Tuple.Create(new Rectangle(x0, y, S(220), S(36)), "fullscreen"));
+            TextRenderer.DrawText(g, "Pause in fullscreen", fBody, new Rectangle(x0 + S(48), y, S(160), S(20)), Theme.Text, Ux.L);
+            TextRenderer.DrawText(g, "Waits while gaming or watching videos", fSmall, new Rectangle(x0 + S(48), y + S(20), S(260), S(18)), Theme.Dim, Ux.L);
+            hits.Add(Tuple.Create(new Rectangle(x0, y, S(240), S(38)), "fullscreen"));
 
-            // Status / Resume / subtle tray note on the right
+            if (WrapFullscreenStatus)
+            {
+                int sy = y + S(38) + S(10);
+                DrawStatusRight(g, x0, sy, right, Ux.L);
+            }
+            else
+            {
+                DrawStatusRight(g, x0 + S(296), y + S(7), right, Ux.R);
+            }
+        }
+
+        void DrawStatusRight(Graphics g, int left, int y, int right, TextFormatFlags align)
+        {
             if (canResume)
             {
                 string rTxt = "Resume";
-                int rw = TextW(g, rTxt, fSemi) + S(16);
-                var rr = new Rectangle(right - rw, y + S(5), rw, S(24));
+                int rw = TextW(g, rTxt, fSemi) + S(18);
+                var rr = new Rectangle(right - rw, y - S(1), rw, S(26));
                 bool rh = hoverId == "resume";
                 Theme.Fill(g, rr, Color.FromArgb(rh ? 60 : 34, Theme.Accent), S(6));
                 TextRenderer.DrawText(g, rTxt, fSemi, rr, Theme.AccentText, Ux.C);
                 hits.Add(Tuple.Create(rr, "resume"));
-                TextRenderer.DrawText(g, "Paused until next cycle", fSmall, new Rectangle(x0 + S(270), y + S(7), rr.Left - S(8) - (x0 + S(270)), S(20)), Theme.AccentText, Ux.R);
+                TextRenderer.DrawText(g, "Paused until next cycle", fSmall, new Rectangle(left, y + S(2), Math.Max(S(40), rr.Left - S(10) - left), S(20)), Theme.AccentText, align);
             }
             else
             {
                 string note = !string.IsNullOrEmpty(statusText) ? statusText : "Runs while Minibar is open in the tray";
                 Color nc = !string.IsNullOrEmpty(statusText) ? Theme.Sub : Theme.Dim;
-                TextRenderer.DrawText(g, note, fSmall, new Rectangle(x0 + S(270), y + S(7), right - (x0 + S(270)), S(20)), nc, Ux.R);
+                TextRenderer.DrawText(g, note, fSmall, new Rectangle(left, y + S(2), Math.Max(S(40), right - left), S(20)), nc, align);
             }
+        }
+
+        void DrawFadePill(Graphics g, Rectangle pr, int fm, string label)
+        {
+            string id = "fade:" + fm;
+            bool sel = st.NightFadeMin == fm, hov = hoverId == id;
+            Theme.Fill(g, pr, sel ? Theme.Accent : hov ? Theme.BtnHover : Theme.Btn, S(6));
+            if (!sel && Theme.Hairline != Color.Empty)
+                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1), Theme.Hairline, S(6), Math.Max(1, s));
+            TextRenderer.DrawText(g, label, sel ? fSemi : fPill, pr, sel ? Theme.Ink : Theme.Text, Ux.C);
+            hits.Add(Tuple.Create(pr, id));
         }
 
         int DrawTimeStepper(Graphics g, int x, int y, string which, string text)

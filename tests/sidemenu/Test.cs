@@ -46,6 +46,7 @@ static class SideTest
                 V230();
                 Stage1();
                 Stage2();
+                Fixes240();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -203,6 +204,133 @@ static class SideTest
                 w.UpdatesForTest.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
             }
             Ok(true, "UpdateList draws What's new preview without throwing");
+        }
+        finally { w.Dispose(); SideMenu.RunningHook = null; SideMenu.RefillPathHook = null; }
+    }
+
+    static void Fixes240()
+    {
+        Console.WriteLine("2.4.0 Fixes");
+
+        // 1. Consistent rounding & 67% vs 68% readback glitch suppression in DisplayStateStore
+        uint r50 = DisplayMath.ToRaw(67, 0, 50);   // 33.5 -> 34 AwayFromZero
+        Ok(r50 == 34 && DisplayMath.ToPercent(34, 0, 50) == 68, "consistent AwayFromZero rounding across min/max ranges");
+        var store = new DisplayStateStore();
+        store.MergeScanned(new List<DisplayInfo> {
+            new DisplayInfo { Key = "D1", Name = "Odyssey G50SF", State = BrightState.Reading, Brightness = -1 },
+            new DisplayInfo { Key = "D2", Name = "Built-in display", Internal = true, State = BrightState.Reading, Brightness = -1 },
+        }, DateTime.UtcNow);
+        store.MergeBrightnessRead("D1", 67, null, 1000);
+        store.MergeBrightnessRead("D2", 40, null, 1000);
+        store.RecordWrite("D1", 67, 2000);
+        int glitched = store.MergeBrightnessRead("D1", 68, null, 2500);
+        int settled1pct = store.MergeBrightnessRead("D1", 68, null, 10000);
+        Ok(glitched == 67 && settled1pct == 67, "DisplayStateStore prevents 67% -> 68% hardware readback drift");
+        int realExt = store.MergeBrightnessRead("D1", 52, null, 10000);
+        Ok(realExt == 52, "real >=2% external brightness change after settle window updates live state");
+        // MergeScanned never blanks existing Ok sliders back to Reading
+        store.MergeScanned(new List<DisplayInfo> {
+            new DisplayInfo { Key = "D1", Name = "Odyssey G50SF", State = BrightState.Reading, Brightness = -1 },
+            new DisplayInfo { Key = "D2", Name = "Built-in display", Internal = true, State = BrightState.Reading, Brightness = -1 },
+        }, DateTime.UtcNow);
+        Ok(store.Displays[0].State == BrightState.Ok && store.Displays[0].Brightness == 52, "MergeScanned preserves live Ok slider state instead of blanking to Reading");
+
+        // 2. Tray refresh path NEVER queries DDC/CI VCP 0x60 capabilities or RefreshRates
+        int capsCalls = 0;
+        bool lastIncludeRates = true;
+        int capsBefore = Brightness.CapsQueryCountForTest;
+        var done = new System.Threading.ManualResetEventSlim(false);
+        int readCount = 0;
+        using (var svc = new DisplayService(a => a()))
+        {
+            svc.ScanHookForTest = incRates =>
+            {
+                lastIncludeRates = incRates;
+                return new List<DisplayNative.Found> {
+                    new DisplayNative.Found { Info = new DisplayInfo { Key = "D1", Name = "Ext", Internal = false }, HMonitor = new IntPtr(1), DevicePath = "path-ext" },
+                    new DisplayNative.Found { Info = new DisplayInfo { Key = "D2", Name = "Int", Internal = true }, HMonitor = new IntPtr(2), DevicePath = "path-int" },
+                };
+            };
+            svc.BrightnessReadHookForTest = key => 75;
+            svc.CapsReadHookForTest = h => { capsCalls++; return new List<InputOption> { new InputOption { Code = 0x0F, Name = "DisplayPort 1" }, new InputOption { Code = 0x11, Name = "HDMI 1" } }; };
+            svc.BrightnessRead += (g, key, pct, why) => { if (System.Threading.Interlocked.Increment(ref readCount) >= 2) done.Set(); };
+
+            svc.Refresh(false, false);
+            Ok(done.Wait(3000), "tray quick refresh completes fast without caps");
+            System.Threading.Thread.Sleep(50);
+            Ok(!lastIncludeRates && capsCalls == 0 && Brightness.CapsQueryCountForTest == capsBefore, "tray refresh never enumerates Hz or queries DDC/CI 0x60 capabilities");
+
+            // Displays page: queries once asynchronously, then caches on repeat open until forceCapabilities = true
+            var inputsDone = new System.Threading.ManualResetEventSlim(false);
+            svc.InputsRead += (g, key, opts, cur) => inputsDone.Set();
+            readCount = 0; done.Reset();
+            svc.Refresh(true, false);
+            Ok(done.Wait(3000) && inputsDone.Wait(3000) && capsCalls == 1 && lastIncludeRates, "Displays page queries caps once asynchronously for external monitor");
+
+            inputsDone.Reset();
+            svc.Refresh(true, false);
+            Ok(inputsDone.Wait(3000) && capsCalls == 1, "subsequent Displays page refresh reuses cached DDC/CI 0x60 capabilities");
+
+            inputsDone.Reset();
+            svc.Refresh(true, true);
+            Ok(inputsDone.Wait(3000) && capsCalls == 2, "explicit Refresh (forceCapabilities=true) re-queries DDC/CI 0x60 capabilities");
+        }
+
+        // 3. Shared brightness sync & Sync mode between Displays page and Tray flyout
+        var rig = Make();
+        var w = rig.W;
+        try
+        {
+            w.ShowPageForTest(2);
+            w.SetDisplaysForTest(FakeDisplays());
+            w.TriggerFlyoutOpenForTest();
+            var fly = w.FlyoutForTest;
+            Ok(fly.ListForTest.Displays.Count == 4 && fly.ListForTest.Displays[0].Brightness == 62, "flyout opens immediately with shared live state (62%)");
+            Ok(!w.Controls.Cast<Control>().Any(c => c is FlatBtn && c.Text == "Dim now"), "sidebar has no duplicate Dim now button");
+            Ok(w.DispDimBtnForTest.Visible && fly.DimBtnForTest.Visible, "Dim now present on Displays header and tray flyout header");
+            fly.Hide();
+
+            // Sync off: independent control + mirrors exact value between Displays page and Tray flyout
+            w.ToggleSyncForTest(false);
+            w.DisplaysForTest.DragForTest(w.DisplaysForTest.Displays[0], 67, true);
+            Ok(w.DisplaysForTest.Displays[0].Brightness == 67 && fly.ListForTest.Displays[0].Brightness == 67 && w.DisplaysForTest.Displays[1].Brightness == 35,
+                "Sync off: dragging D1 updates both Displays page and Tray flyout to 67%, leaving D2 unchanged");
+
+            // Sync on: dragging either slider in Displays or Tray moves ALL Ok displays together
+            w.ToggleSyncForTest(true);
+            w.DisplaysForTest.DragForTest(w.DisplaysForTest.Displays[0], 44, true);
+            Ok(w.DisplaysForTest.Displays[0].Brightness == 44 && w.DisplaysForTest.Displays[1].Brightness == 44
+                && fly.ListForTest.Displays[0].Brightness == 44 && fly.ListForTest.Displays[1].Brightness == 44,
+                "Sync on: dragging Displays slider moves all screens in both Displays and Tray to 44%");
+
+            fly.ListForTest.DragForTest(fly.ListForTest.Displays[1], 78, true);
+            Ok(w.DisplaysForTest.Displays[0].Brightness == 78 && w.DisplaysForTest.Displays[1].Brightness == 78
+                && fly.ListForTest.Displays[0].Brightness == 78 && fly.ListForTest.Displays[1].Brightness == 78,
+                "Sync on: dragging Tray flyout slider moves all screens in both UIs to 78%");
+
+            // Turn Sync off again: independent control restored
+            w.ToggleSyncForTest(false);
+            w.DisplaysForTest.DragForTest(w.DisplaysForTest.Displays[0], 29, true);
+            Ok(w.DisplaysForTest.Displays[0].Brightness == 29 && w.DisplaysForTest.Displays[1].Brightness == 78,
+                "turning Sync off restores independent per-display control");
+
+            // 4. In-app What's new dialog works for both Update available and Up to date apps across themes
+            Updates(rig, 1);
+            var availApp = w.AppsForTest.First(a => a.Def.Name == "Echoa");
+            var upToDateApp = w.AppsForTest.First(a => a.Def.Name == "Pulp");
+            availApp.Rel.Body = "## New in 1.4.0\n- **Cleaned release card**\n- Fixed `brightness` sync";
+            upToDateApp.Rel.Body = "- Latest **v1.3** already installed with `notes` cached";
+            foreach (var app in new[] { availApp, upToDateApp })
+            {
+                using (var dlg = new WhatsNewDialog(app, 1f) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
+                {
+                    dlg.DisableAutoCloseForTest();
+                    dlg.Show(); Application.DoEvents();
+                    using (var bmp = new Bitmap(dlg.Width, dlg.Height)) dlg.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    dlg.Close();
+                }
+            }
+            Ok(true, "in-app What's new dialog renders for both Update available and Up to date apps");
         }
         finally { w.Dispose(); SideMenu.RunningHook = null; SideMenu.RefillPathHook = null; }
     }
@@ -681,7 +809,7 @@ static class SideTest
         // layout: nothing overlaps at any height or DPI, the update card always shows, Devices gives way first
         bool allOk = true; string why = "";
         foreach (float sc in new[] { 1f, 1.25f, 1.5f, 2f })
-            for (int h = 642; h <= 1100; h += 7)
+            for (int h = 600; h <= 1100; h += 7)
                 for (int n = 0; n <= 6; n++)
                     foreach (bool rf in new[] { false, true })
                         foreach (bool btn in new[] { false, true })
@@ -693,13 +821,13 @@ static class SideTest
                             if (e != null) { allOk = false; why = "s=" + sc + " h=" + h + " n=" + n + " refill=" + rf + " btn=" + btn + ": " + e; }
                         }
         Ok(allOk, "no block overlaps another, the nav or the version at any height from the smallest window up (DPI 100-200%)", why);
-        var small = SideMenu.Arrange(642, 1, 4, true, true);   // 642 = the smallest window with Dim now pill
+        var small = SideMenu.Arrange(600, 1, 4, true, true);   // 600 = the smallest window
         Ok(small.RefillTop >= 0 && small.DevicesShown >= 1 && small.DevicesShown < 4, "smallest window, everything on: Refill stays, Devices shrinks (" + small.DevicesShown + " shown)");
         var tall = SideMenu.Arrange(900, 1, 6, true, true);
         Ok(tall.DevicesShown == 4, "tall window: up to 4 devices");
         var mid = SideMenu.Arrange(680, 1, 4, true, true);
         Ok(mid.DevicesShown >= 1, "default window size: " + mid.DevicesShown + " devices beside Refill and the update card");
-        var noRefill = SideMenu.Arrange(642, 1, 4, false, true);
+        var noRefill = SideMenu.Arrange(600, 1, 4, false, true);
         Ok(noRefill.RefillTop < 0 && noRefill.DevicesShown > small.DevicesShown, "without Refill the devices get its room");
         var none = SideMenu.Arrange(660, 1, 0, false, false);
         Ok(none.DevicesTop < 0 && none.RefillTop < 0 && none.DividerY < 0, "nothing to show: only the card");
@@ -1097,12 +1225,18 @@ static class SideTest
         w.ShowPageForTest(2);
         w.SetDisplaysForTest(FakeDisplays());
         Shot("7-displays", normalH, true);
-        Shot("8-displays-smallest", minH, true);
         w.ToggleNightScheduleForTest(true);
+        var nightSt = (Settings)typeof(MainWindow).GetField("st", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
+        nightSt.NightPerScreen = true;
+        w.NightCardForTest.SetDisplays(w.DisplaysForTest.Displays);
         w.ToggleSyncForTest(true);
         Shot("7-displays-night", normalH, true);
-        w.ToggleNightScheduleForTest(false);
         w.ToggleSyncForTest(false);
+        nightSt.NightPerScreen = false;
+        w.NightCardForTest.SetDisplays(w.DisplaysForTest.Displays);
+        Shot("7-displays-night-2", normalH, true);
+        Shot("8-displays-smallest", minH, true);
+        w.ToggleNightScheduleForTest(false);
         w.ShowPageForTest(3);
         w.SetMemoryForTest(FakeMemory());
         Shot("10-memory", normalH, true);
@@ -1117,12 +1251,14 @@ static class SideTest
             string[] names = { "apps", "updates", "displays", "memory", "settings" };
             for (int pg = 0; pg < 5; pg++) { w.ShowPageForTest(pg); Shot("9-" + Theme.ModeName(m) + "-" + (pg + 1) + "-" + names[pg], normalH, true); }
         }
-        // the tray flyout in every theme
-        using (var fly = new BrightnessFlyout(s) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
-            foreach (var m in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
+        // the tray flyout and in-app What's new dialog in every theme
+        w.AppsForTest[0].Rel.Body = "## Highlights\n- **Sync brightness** moves all displays when any slider moves\n- Faster tray popup with instant cached state\n- In-app `What's new` dialog with smooth scrolling\n- Airy spacing on the Displays page";
+        foreach (var m in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
+        {
+            Theme.SetMode(m);
+            using (var fly = new BrightnessFlyout(s) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
             {
-                Theme.SetMode(m);
-                fly.ShowForTest(FakeDisplays());
+                fly.ShowForTest(FakeDisplays(), m == ThemeMode.Oled);
                 fly.Show(); Application.DoEvents();
                 using (var bmp = new Bitmap(fly.Width, fly.Height))
                 {
@@ -1130,6 +1266,17 @@ static class SideTest
                     bmp.Save(Path.Combine(outDir, "11-flyout-" + Theme.ModeName(m) + ".png"));
                 }
             }
+            using (var dlg = new WhatsNewDialog(w.AppsForTest[0], s) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
+            {
+                dlg.DisableAutoCloseForTest();
+                dlg.Show(); Application.DoEvents();
+                using (var bmp = new Bitmap(dlg.Width, dlg.Height))
+                {
+                    dlg.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    bmp.Save(Path.Combine(outDir, "12-whatsnew-" + Theme.ModeName(m) + ".png"));
+                }
+            }
+        }
         w.ApplyTheme(ThemeMode.Dark);
         w.ShowPageForTest(0);
         w.Dispose();

@@ -164,12 +164,12 @@ namespace Minibar
                 right = br.X - S(8);
             }
             // the optional chips only where they fit, never over the name and its pill
-            bool Fits(string text) => right - (TextW(g, text, fChip) + S(24)) >= pr.Right + S(16);
+            bool Fits(string text) => right - (TextW(g, text, fChip) + S(24)) >= pr.Right + S(12);
+            if (a.Rel?.Repo != null && a.Rel.Problem != "missing" && Fits("What's new"))
+                right -= Chip(g, a, "notes", "What's new", right, cy) + S(6);
             string restore = "Restore " + (a.BackupLabel ?? "previous");
             if (a.Backup != null && a.Busy == null && Fits(restore))
-                right -= Chip(g, a, "rollback", restore, right, cy) + S(4);
-            if (a.Rel?.Repo != null && a.Rel.Problem != "missing" && Fits("What's new"))
-                right -= Chip(g, a, "notes", "What's new", right, cy) + S(4);
+                right -= Chip(g, a, "rollback", restore, right, cy) + S(6);
 
             // second line: what you have and what GitHub has (or the problem)
             string have = !a.Found ? "Not installed on this PC" : a.Version != null ? "You have v" + a.Version : "Your copy has no version number";
@@ -254,9 +254,7 @@ namespace Minibar
             string id = h.Item2.Substring(h.Item2.IndexOf('#') + 1);
             if (id == "more")
             {
-                if (!notesOpen.Remove(h.Item3.Def.Name)) notesOpen.Add(h.Item3.Def.Name);
-                sc.Fit();
-                Invalidate();
+                Act?.Invoke(h.Item3, "notes");
                 return;
             }
             Act?.Invoke(h.Item3, id);
@@ -266,6 +264,241 @@ namespace Minibar
         {
             base.OnMouseWheel(e);
             sc.Wheel(e.Delta, S(92));
+        }
+    }
+
+    // In-app themed release notes card ("What's new"): clean bullets, Lexend typography, smooth scrolling,
+    // closes on Esc, close button, or clicking outside, with a subtle fallback "View on GitHub" footer link.
+    sealed class WhatsNewDialog : Form
+    {
+        readonly AppInfo app;
+        readonly float s;
+        readonly NotesBody bodyView;
+        readonly FlatBtn closeBtn;
+        readonly LinkLbl githubLink;
+        readonly Font fTitle, fSub, fFoot, fCloseGlyph;
+        bool allowDeactivateClose = true;
+
+        int S(float v) => (int)Math.Round(v * s);
+
+        public WhatsNewDialog(AppInfo app, float scale)
+        {
+            this.app = app;
+            s = scale;
+            Text = (app?.Def?.Name ?? "Minibar") + " release notes";
+            Icon = Theme.AppIcon;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.None;
+            KeyPreview = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+
+            fTitle = Theme.UiTitle(13f);
+            fSub = Theme.Ui(9f);
+            fFoot = Theme.Ui(8.75f);
+            fCloseGlyph = Theme.Ui(11f);
+
+            int cardW = S(500), cardH = S(410);
+            ClientSize = new Size(cardW, cardH);
+
+            int pad = S(22), headerH = S(78), footH = S(54);
+            string notes = Updater.CleanNotes(app?.Rel?.Body);
+            bodyView = new NotesBody(s, notes)
+            {
+                Location = new Point(pad, headerH),
+                Size = new Size(cardW - pad * 2, cardH - headerH - footH)
+            };
+            Controls.Add(bodyView);
+
+            var closeX = new CloseIconBtn(s)
+            {
+                Location = new Point(cardW - pad - S(28), S(18)),
+                Size = new Size(S(28), S(28))
+            };
+            closeX.Click += (o, e) => Close();
+            Controls.Add(closeX);
+
+            closeBtn = new FlatBtn("Close", s, false)
+            {
+                Size = new Size(S(92), S(32)),
+                Location = new Point(cardW - pad - S(92), cardH - S(11) - S(32))
+            };
+            closeBtn.Click += (o, e) => Close();
+            Controls.Add(closeBtn);
+
+            if (app?.Rel?.Repo != null && app.Rel.Problem != "missing")
+            {
+                githubLink = new LinkLbl("View on GitHub", s)
+                {
+                    Location = new Point(pad, cardH - S(13) - S(28)),
+                    Size = new Size(S(140), S(28))
+                };
+                githubLink.Click += (o, e) =>
+                {
+                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app.Rel.PageUrl) { UseShellExecute = true })?.Dispose(); }
+                    catch (Exception ex) { Log.Crash(ex); }
+                };
+                Controls.Add(githubLink);
+            }
+
+            ApplyLook();
+        }
+
+        void ApplyLook()
+        {
+            BackColor = Theme.Bg;
+            bodyView.BackColor = Theme.Bg;
+            closeBtn.BackColor = Theme.Bg;
+            if (githubLink != null) githubLink.BackColor = Theme.Bg;
+        }
+
+        public void DisableAutoCloseForTest() { allowDeactivateClose = false; }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int round = 2;
+                Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
+                int border = Theme.ColorRef(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.TileEdge);
+                Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
+            }
+            catch { }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape) { Close(); e.Handled = true; }
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (allowDeactivateClose && Visible) BeginInvoke((Action)(() => { if (!IsDisposed) Close(); }));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.Clear(Theme.Bg);
+
+            int pad = S(22);
+            var ir = new Rectangle(pad, S(20), S(36), S(36));
+            if (app?.Def?.Self == true) Theme.DrawLogo(g, ir);
+            else if (app?.Icon != null) Theme.DrawIcon(g, app.Icon, ir, 1f);
+            else if (app?.Def != null) { Theme.Fill(g, ir, Theme.Field, S(9)); TextRenderer.DrawText(g, app.Def.Name.Substring(0, 1), Theme.UiTitle(13f), ir, Theme.Sub, Ux.C); }
+
+            int tx = ir.Right + S(14), maxW = ClientSize.Width - tx - pad - S(36);
+            string ver = app?.Rel?.Label != null ? " v" + app.Rel.Label : "";
+            string name = (app?.Def?.Name ?? "Minibar") + ver;
+            TextRenderer.DrawText(g, name, fTitle, new Rectangle(tx, S(18), maxW, S(24)), Theme.Text, Ux.L);
+
+            string sub = "What's new";
+            if (!string.IsNullOrEmpty(app?.Rel?.Published)) sub += "  \u00b7  " + Updater.Nice(app.Rel.Published);
+            TextRenderer.DrawText(g, sub, fSub, new Rectangle(tx, S(43), maxW, S(18)), Theme.Sub, Ux.L);
+
+            using (var pen = new Pen(Theme.Divider, Math.Max(1, s)))
+            {
+                g.DrawLine(pen, pad, S(70), ClientSize.Width - pad, S(70));
+                g.DrawLine(pen, pad, ClientSize.Height - S(54), ClientSize.Width - pad, ClientSize.Height - S(54));
+            }
+            if (Theme.Hairline != Color.Empty || Theme.Mode == ThemeMode.Dark)
+                Theme.Stroke(g, new RectangleF(0.5f, 0.5f, ClientSize.Width - 1, ClientSize.Height - 1), Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.TileEdge, S(10), Math.Max(1, s));
+        }
+
+        sealed class CloseIconBtn : MbControl
+        {
+            bool hov;
+            readonly Font fX;
+            public CloseIconBtn(float scale) : base(scale) { Cursor = Cursors.Hand; fX = Theme.Ui(10.5f); }
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hov = true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hov = false; Invalidate(); }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Theme.Bg);
+                if (hov) Theme.Fill(g, new RectangleF(0, 0, Width - 1, Height - 1), Theme.Hover, S(6));
+                TextRenderer.DrawText(g, "\u2715", fX, new Rectangle(0, 0, Width, Height), hov ? Theme.Text : Theme.Sub, Ux.C);
+            }
+        }
+
+        sealed class LinkLbl : MbControl
+        {
+            bool hov;
+            readonly Font f;
+            public LinkLbl(string text, float scale) : base(scale) { Text = text; Cursor = Cursors.Hand; f = Theme.Ui(8.75f); }
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hov = true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hov = false; Invalidate(); }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.Clear(Theme.Bg);
+                TextRenderer.DrawText(g, Text, f, new Rectangle(0, 0, Width, Height), hov ? Theme.Text : Theme.Dim, Ux.L);
+            }
+        }
+
+        sealed class NotesBody : MbControl
+        {
+            readonly string[] lines;
+            readonly Font fBody, fBullet;
+            readonly SmoothScroller sc;
+            int contentH;
+
+            public NotesBody(float scale, string cleanNotes) : base(scale)
+            {
+                fBody = Theme.Ui(9.5f);
+                fBullet = Theme.UiSemi(9.5f);
+                sc = new SmoothScroller(this, () => contentH - Height) { S = v => S(v) };
+                lines = string.IsNullOrWhiteSpace(cleanNotes)
+                    ? new[] { "No release notes were included with this version." }
+                    : cleanNotes.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.Clear(Theme.Bg);
+
+                int w = Width - S(14);
+                int y = -sc.Value + S(2);
+                bool emptyMsg = lines.Length == 1 && lines[0].StartsWith("No release notes");
+                foreach (var raw in lines)
+                {
+                    if (raw.Length == 0) { y += S(8); continue; }
+                    bool bullet = raw.StartsWith("\u2022 ");
+                    int indent = bullet ? S(16) : 0;
+                    string txt = bullet ? raw.Substring(2) : raw;
+                    int tw = Math.Max(S(80), w - indent);
+                    var sz = TextRenderer.MeasureText(g, txt, fBody, new Size(tw, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                    int lh = Math.Max(S(20), sz.Height + S(4));
+                    if (y + lh >= 0 && y <= Height)
+                    {
+                        if (bullet) Theme.Disc(g, new PointF(S(6), y + S(9)), S(2.4f), Theme.Accent);
+                        TextRenderer.DrawText(g, txt, bullet ? fBody : fBullet, new Rectangle(indent, y, tw, lh + S(2)),
+                            emptyMsg ? Theme.Dim : (bullet ? Theme.Sub : Theme.Text),
+                            TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                    }
+                    y += lh + S(4);
+                }
+                contentH = y + sc.Value + S(4);
+                sc.DrawBar(g);
+            }
+
+            protected override void OnResize(EventArgs e) { base.OnResize(e); sc.Fit(); }
+            protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); sc.MouseDown(e); }
+            protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); sc.MouseMove(e); }
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); sc.MouseUp(e); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); }
+            protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(64)); }
+            protected override void Dispose(bool disposing) { if (disposing) sc.Dispose(); base.Dispose(disposing); }
         }
     }
 }

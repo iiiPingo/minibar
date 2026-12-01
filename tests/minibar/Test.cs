@@ -421,5 +421,13 @@ static class Test
         Ok(dbg.Contains("Minibar 2.4.0") && dbg.Contains("Echoa v1.6.1") && dbg.Contains("Odyssey G50SF"), "DebugInfo includes version, installed apps, and display summary");
         Ok(!dbg.Contains("SecretUser") && dbg.Contains("%USERPROFILE%"), "DebugInfo sanitizes Windows username/profile paths");
         Ok(dbg.Contains("Error 45") && !dbg.Contains("Error 10\r") && !dbg.Contains("Error 10\n"), "DebugInfo keeps only the last ~30 lines of crash.log");
+
+        // 4. Unified brightness rounding (AwayFromZero across raw/WMI/DDC ranges) & What's new dialog empty/bullet formatting
+        Ok(DisplayMath.ToRaw(67, 0, 50) == 34 && DisplayMath.ToPercent(34, 0, 50) == 68 && DisplayMath.ToRaw(50, 0, 255) == 128,
+            "DisplayMath uses consistent AwayFromZero rounding");
+        string upToDateNotes = Updater.CleanNotes("### v2.4.0\n* Fixed `tray` click lag\n* **Synced** sliders cleanly");
+        Ok(upToDateNotes.Contains("\u2022 Fixed tray click lag") && upToDateNotes.Contains("\u2022 Synced sliders cleanly") && !upToDateNotes.Contains("###"),
+            "What's new notes clean cleanly into bullets with zero raw markdown");
+        Ok(Updater.CleanNotes(null) == "" && Updater.CleanNotes("   ") == "", "empty What's new body handles null/blank gracefully");
     }
 }

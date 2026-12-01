@@ -127,27 +127,35 @@ namespace Minibar
     }
 
     // The small window above the tray: one brightness slider per screen (the Displays page's list, compact).
-    // Its DisplayService only exists while it's open, so nothing runs while it's closed.
+    // Uses the shared live display state store for instant opening and fast background-only brightness reads (never DDC/CI 0x60 caps or Hz enum).
     sealed class BrightnessFlyout : Form
     {
         readonly float s;
         readonly DisplayList list;
+        readonly FlatBtn dimBtn;
+        readonly ToolTip tips = new ToolTip();
         readonly Font fHead, fGlyph;
         readonly Timer fade = new Timer { Interval = 15 };
         readonly Timer debounce = new Timer { Interval = 450 };
-        DisplayService svc;
-        int gen;
+        readonly DisplayStateStore store;
+        readonly Action<bool> requestRefresh;
+        DisplayService fallbackSvc;
+        int fallbackGen;
         Point anchor;
         public int ClosedAt = int.MinValue / 2;   // Environment.TickCount when it last closed (a tray click that closed it mustn't reopen it)
+        public event Action<DisplayInfo, int> UserBrightnessPreview;
         public event Action<DisplayInfo, int> UserBrightnessChanged;
+        public event Action DimNowClicked;
 
         int S(float v) => (int)Math.Round(v * s);
         int Pad => S(12);
         int HeadH => S(38);
 
-        public BrightnessFlyout(float scale)
+        public BrightnessFlyout(float scale, DisplayStateStore sharedStore = null, Action<bool> onRequestRefresh = null)
         {
             s = scale;
+            store = sharedStore;
+            requestRefresh = onRequestRefresh;
             Text = "Minibar brightness";   // not "Minibar": the setup closes windows by that title
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -158,12 +166,43 @@ namespace Minibar
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             fHead = Theme.UiSemi(10.5f);
             fGlyph = new Font(Theme.IconFont, 12f);
+
+            dimBtn = new FlatBtn("Dim now", s) { Height = S(24), Width = S(82), Font = Theme.UiSemi(8.75f), TabStop = false };
+            dimBtn.Click += (o, e) => DimNowClicked?.Invoke();
+            tips.SetToolTip(dimBtn, "Drop screens to night level; click again to restore");
+            Controls.Add(dimBtn);
+
             list = new DisplayList(s) { Compact = true, Location = new Point(Pad, Pad + HeadH) };
-            list.Changed += (d, v) => { svc?.Set(d.Key, v); UserBrightnessChanged?.Invoke(d, v); };
+            list.PreviewChanged += (d, v) => UserBrightnessPreview?.Invoke(d, v);
+            list.Changed += (d, v) => { fallbackSvc?.Set(d.Key, v); UserBrightnessChanged?.Invoke(d, v); };
             Controls.Add(list);
             fade.Tick += (o, e) => { double n = Opacity + 0.2; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
-            debounce.Tick += (o, e) => { debounce.Stop(); if (Visible && svc != null) gen = svc.Refresh(); };
+            debounce.Tick += (o, e) =>
+            {
+                debounce.Stop();
+                if (!Visible) return;
+                if (requestRefresh != null) requestRefresh(false);
+                else if (fallbackSvc != null) fallbackGen = fallbackSvc.Refresh(false, false);
+            };
             ClientSize = new Size(S(340), Pad + HeadH + list.HeightFor(0) + S(4));
+            PositionHeader();
+        }
+
+        public DisplayList ListForTest => list;
+        public FlatBtn DimBtnForTest => dimBtn;
+
+        void PositionHeader()
+        {
+            if (dimBtn == null) return;
+            dimBtn.Location = new Point(ClientSize.Width - Pad - dimBtn.Width, Pad + (HeadH - S(8) - dimBtn.Height) / 2);
+        }
+
+        public void SetDimNowState(bool active)
+        {
+            if (dimBtn == null) return;
+            dimBtn.Text = active ? "Restore" : "Dim now";
+            dimBtn.Primary = active;
+            dimBtn.Invalidate();
         }
 
         protected override CreateParams CreateParams
@@ -177,6 +216,7 @@ namespace Minibar
         {
             BackColor = Theme.Bg;
             list.BackColor = Theme.Bg;
+            if (dimBtn != null) { dimBtn.BackColor = Theme.Bg; dimBtn.Invalidate(); }
             if (!IsHandleCreated) return;
             try
             {
@@ -190,20 +230,31 @@ namespace Minibar
 
         public bool JustClosed => unchecked(Environment.TickCount - ClosedAt) < 400;
 
-        // opens above the tray where it was clicked, reads every screen off the UI thread
-        public void Open(Point at)
+        // Opens instantly from shared live state; refreshes brightness quietly in the background only if needed,
+        // without blanking sliders or querying DDC/CI 0x60 capabilities or display refresh rates.
+        public void Open(Point at, bool dimNowActive = false)
         {
             anchor = at;
             ApplyLook();
-            if (svc == null)
+            SetDimNowState(dimNowActive);
+            if (store != null)
             {
-                svc = new DisplayService(a => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { } });
-                svc.Scanned += (g, infos) => { if (g == gen) { list.SetDisplays(infos); Relayout(); } };
-                svc.BrightnessRead += (g, key, pct, why) => { if (g == gen) list.SetBrightness(key, pct, why); };
-                svc.WriteFailed += key => list.MarkFailed(key);
+                if (store.Displays.Count > 0)
+                    list.SetDisplays(store.Snapshot());
+                if (store.NeedsRefresh(DateTime.UtcNow))
+                    requestRefresh?.Invoke(false);
             }
-            foreach (var d in list.Displays) d.State = BrightState.Reading;
-            gen = svc.Refresh();
+            else
+            {
+                if (fallbackSvc == null)
+                {
+                    fallbackSvc = new DisplayService(a => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { } });
+                    fallbackSvc.Scanned += (g, infos) => { if (g == fallbackGen) { list.SetDisplays(infos); Relayout(); } };
+                    fallbackSvc.BrightnessRead += (g, key, pct, why) => { if (g == fallbackGen) list.SetBrightness(key, pct, why); };
+                    fallbackSvc.WriteFailed += key => list.MarkFailed(key);
+                }
+                fallbackGen = fallbackSvc.Refresh(false, false);
+            }
             Relayout();
             Opacity = 0;
             Show();
@@ -214,6 +265,25 @@ namespace Minibar
             fade.Start();
         }
 
+        public void SyncScanned()
+        {
+            if (store == null || IsDisposed) return;
+            list.SetDisplays(store.Snapshot());
+            if (Visible) Relayout();
+        }
+
+        public void SyncBrightness(string key, int pct, string why)
+        {
+            if (IsDisposed) return;
+            if (pct < 0) list.SetBrightness(key, pct, why);
+            else list.ApplyBrightnessDisplay(key, pct);
+        }
+
+        public void SyncFailed(string key)
+        {
+            if (!IsDisposed) list.MarkFailed(key);
+        }
+
         public void CloseFlyout()
         {
             if (!Visible) return;
@@ -221,10 +291,12 @@ namespace Minibar
             debounce.Stop();
             Hide();
             ClosedAt = Environment.TickCount;
-            // the last slider value still goes out, then its thread ends
-            var old = svc;
-            svc = null;
-            old?.StopWhenIdle();
+            if (fallbackSvc != null)
+            {
+                var old = fallbackSvc;
+                fallbackSvc = null;
+                old.StopWhenIdle();
+            }
         }
 
         void Relayout()
@@ -238,6 +310,7 @@ namespace Minibar
             // taskbar at the top: open below it, otherwise above it
             int y = wa.Top > sb.Top ? wa.Top + Pad : wa.Bottom - size.Height - Pad;
             Bounds = new Rectangle(x, y, size.Width, size.Height);
+            PositionHeader();
             Invalidate();
         }
 
@@ -249,7 +322,8 @@ namespace Minibar
             g.Clear(Theme.Bg);
             var gr = new Rectangle(Pad + S(2), Pad, S(26), HeadH - S(8));
             TextRenderer.DrawText(g, "", fGlyph, gr, Theme.AccentText, Ux.C);   // Brightness
-            TextRenderer.DrawText(g, "Brightness", fHead, new Rectangle(gr.Right + S(8), Pad, ClientSize.Width - gr.Right - S(8) - Pad, HeadH - S(8)), Theme.Text, Ux.L);
+            int titleRight = dimBtn != null ? dimBtn.Left - S(8) : ClientSize.Width - Pad;
+            TextRenderer.DrawText(g, "Brightness", fHead, Rectangle.FromLTRB(gr.Right + S(8), Pad, Math.Max(gr.Right + S(20), titleRight), Pad + HeadH - S(8)), Theme.Text, Ux.L);
         }
 
         protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); CloseFlyout(); }
@@ -276,18 +350,20 @@ namespace Minibar
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fade.Dispose(); debounce.Dispose(); svc?.Dispose(); svc = null; }
+            if (disposing) { fade.Dispose(); debounce.Dispose(); tips.Dispose(); fallbackSvc?.Dispose(); fallbackSvc = null; }
             base.Dispose(disposing);
         }
 
         // for the tests (pictures): show these screens without reading anything
-        public void ShowForTest(List<DisplayInfo> displays)
+        public void ShowForTest(List<DisplayInfo> displays, bool dimNowActive = false)
         {
             ApplyLook();
+            SetDimNowState(dimNowActive);
             list.SetDisplays(displays);
             int n = displays.Count;
             list.Size = new Size(S(340) - 2 * Pad, list.HeightFor(n));
             ClientSize = new Size(S(340), Pad + HeadH + list.Height + S(4));
+            PositionHeader();
         }
     }
 }

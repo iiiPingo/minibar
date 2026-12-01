@@ -16,6 +16,7 @@ namespace Minibar
         public bool Loading = true;
         public bool Compact;                               // the tray flyout: name, slider and percentage only
         public event Action<DisplayInfo, int> Changed;     // brightness to apply (already rate-limited)
+        public event Action<DisplayInfo, int> PreviewChanged; // immediate UI sync while dragging
         public event Action<DisplayInfo, int> RateSelected;
         public event Action<DisplayInfo, int> InputSelected;
 
@@ -64,11 +65,17 @@ namespace Minibar
 
         public void SetDisplays(List<DisplayInfo> list)
         {
-            // a refresh while dragging: keep the dragged value on screen
+            // a refresh while dragging or already known: keep the live brightness value and Ok state on screen
             foreach (var d in list)
             {
                 var was = shown.Find(x => x.Key == d.Key);
-                if (was != null && was.Brightness >= 0 && d.Brightness < 0) d.Brightness = was.Brightness;
+                if (was != null && was.Brightness >= 0 && d.Brightness < 0)
+                {
+                    d.Brightness = was.Brightness;
+                    if (was.State == BrightState.Ok && d.State == BrightState.Reading) d.State = BrightState.Ok;
+                }
+                if (was != null && d.RefreshRates.Count == 0 && was.RefreshRates.Count > 0)
+                    d.RefreshRates = new List<int>(was.RefreshRates);
                 if (was != null && !d.Internal && d.Inputs.Count == 0 && was.Inputs.Count > 0)
                 {
                     d.Inputs = was.Inputs;
@@ -149,6 +156,7 @@ namespace Minibar
             if (d.Brightness == pct) return;
             d.Brightness = pct;
             Invalidate();
+            PreviewChanged?.Invoke(d, pct);
             var v = Co(d).Push(pct, Now);
             if (v != null) Changed?.Invoke(d, v.Value);
             if (!tick.Enabled) tick.Start();
