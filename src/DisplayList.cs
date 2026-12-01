@@ -372,28 +372,28 @@ namespace Minibar
 
         void OpenRateMenu(DisplayInfo d, Rectangle anchor)
         {
-            var m = new ContextMenuStrip { Renderer = new DarkRenderer(), Font = Theme.Ui(9.5f), ShowImageMargin = true };
+            var entries = new List<PopupItem>();
             foreach (int hz in d.RefreshRates)
             {
                 int r = hz;
-                var it = new ToolStripMenuItem(r + " Hz", null, (o, e) => RateSelected?.Invoke(d, r)) { Checked = r == d.Hz, ForeColor = Theme.Text };
-                m.Items.Add(it);
+                entries.Add(new PopupItem { Text = r + " Hz", Selected = r == d.Hz, Click = () => RateSelected?.Invoke(d, r) });
             }
-            m.Closed += (o, e) => BeginInvoke((Action)(() => m.Dispose()));
-            m.Show(this, new Point(anchor.Left, anchor.Bottom + S(4)));
+            var m = new PopupMenu(s, entries, maxVisibleRows: 8, minWidthPx: Math.Max(anchor.Width, S(104)));
+            m.FormClosed += (o, e) => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => m.Dispose())); } catch { } };
+            m.OpenAt(this, anchor);
         }
 
         void OpenInputMenu(DisplayInfo d, Rectangle anchor)
         {
-            var m = new ContextMenuStrip { Renderer = new DarkRenderer(), Font = Theme.Ui(9.5f), ShowImageMargin = true };
+            var entries = new List<PopupItem>();
             foreach (var opt in d.Inputs)
             {
                 var cur = opt;
-                var it = new ToolStripMenuItem(cur.Name, null, (o, e) => InputSelected?.Invoke(d, cur.Code)) { Checked = cur.Code == d.CurrentInput, ForeColor = Theme.Text };
-                m.Items.Add(it);
+                entries.Add(new PopupItem { Text = cur.Name, Selected = cur.Code == d.CurrentInput, Click = () => InputSelected?.Invoke(d, cur.Code) });
             }
-            m.Closed += (o, e) => BeginInvoke((Action)(() => m.Dispose()));
-            m.Show(this, new Point(anchor.Left, anchor.Bottom + S(4)));
+            var m = new PopupMenu(s, entries, maxVisibleRows: 8, minWidthPx: Math.Max(anchor.Width, S(132)));
+            m.FormClosed += (o, e) => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => m.Dispose())); } catch { } };
+            m.OpenAt(this, anchor);
         }
 
         DisplayInfo SliderAt(Point p)

@@ -241,6 +241,7 @@ namespace Minibar
             dispDebounce?.Stop();
             nightTimer?.Stop(); nightTimer?.Dispose();
             dimStepTimer?.Stop(); dimStepTimer?.Dispose();
+            PopupMenu.CloseCurrent();
             if (whatsNewDlg != null && !whatsNewDlg.IsDisposed) { whatsNewDlg.Close(); whatsNewDlg = null; }
             dsvc?.Dispose();
             memTimer?.Stop();

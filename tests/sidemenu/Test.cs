@@ -331,6 +331,37 @@ static class SideTest
                 }
             }
             Ok(true, "in-app What's new dialog renders for both Update available and Up to date apps");
+
+            // 5. Rounded PopupMenu dropdown: selection, scrolling, keyboard Up/Down/Enter/Esc across themes
+            string picked = null;
+            var timeItems = Enumerable.Range(0, 48).Select(i =>
+            {
+                string lbl = DimSchedule.FormatTime(i * 30);
+                return new PopupItem { Text = lbl, Selected = lbl == "22:00", Click = () => picked = lbl };
+            });
+            using (var pop = new PopupMenu(1f, timeItems, maxVisibleRows: 9, minWidthPx: 112) { Location = new Point(-4000, -4000) })
+            {
+                Ok(pop.KeyIndexForTest == 44 && pop.ScrollValueForTest > 0, "PopupMenu focuses selected time (22:00) and scrolls it into view");
+                pop.ShowForTest(hoverIndex: 43); Application.DoEvents();
+                using (var bmp = new Bitmap(pop.Width, pop.Height)) pop.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                var kd = typeof(PopupMenu).GetMethod("OnKeyDown", BindingFlags.NonPublic | BindingFlags.Instance);
+                kd.Invoke(pop, new object[] { new KeyEventArgs(Keys.Down) });
+                Ok(pop.KeyIndexForTest == 45, "PopupMenu Down moves selection index to 45");
+                kd.Invoke(pop, new object[] { new KeyEventArgs(Keys.Up) });
+                Ok(pop.KeyIndexForTest == 44, "PopupMenu Up moves selection index back to 44");
+                kd.Invoke(pop, new object[] { new KeyEventArgs(Keys.Enter) });
+                Ok(picked == "22:00" && !pop.Visible, "PopupMenu Enter invokes selection and closes");
+            }
+            string ratePicked = null;
+            using (var rpop = new PopupMenu(1f, new[] {
+                new PopupItem { Text = "165 Hz", Selected = true, Click = () => ratePicked = "165" },
+                new PopupItem { Text = "120 Hz", Selected = false, Click = () => ratePicked = "120" },
+            }) { Location = new Point(-4000, -4000) })
+            {
+                rpop.ShowForTest(hoverIndex: 1); Application.DoEvents();
+                typeof(PopupMenu).GetMethod("OnKeyDown", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(rpop, new object[] { new KeyEventArgs(Keys.Escape) });
+                Ok(ratePicked == null && !rpop.Visible, "PopupMenu Escape closes cleanly without invoking item");
+            }
         }
         finally { w.Dispose(); SideMenu.RunningHook = null; SideMenu.RefillPathHook = null; }
     }
@@ -1274,6 +1305,36 @@ static class SideTest
                 {
                     dlg.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
                     bmp.Save(Path.Combine(outDir, "12-whatsnew-" + Theme.ModeName(m) + ".png"));
+                }
+            }
+            var rateEntries = new[]
+            {
+                new PopupItem { Text = "165 Hz", Selected = true },
+                new PopupItem { Text = "144 Hz", Selected = false },
+                new PopupItem { Text = "120 Hz", Selected = false },
+                new PopupItem { Text = "60 Hz", Selected = false },
+            };
+            using (var pop = new PopupMenu(s, rateEntries, maxVisibleRows: 8, minWidthPx: (int)Math.Round(116 * s)) { Location = new Point(-4000, -4000) })
+            {
+                pop.ShowForTest(hoverIndex: 1); Application.DoEvents();
+                using (var bmp = new Bitmap(pop.Width, pop.Height))
+                {
+                    pop.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    bmp.Save(Path.Combine(outDir, "13-popup-rate-" + Theme.ModeName(m) + ".png"));
+                }
+            }
+            var timeEntries = Enumerable.Range(0, 48).Select(i =>
+            {
+                string lbl = DimSchedule.FormatTime(i * 30);
+                return new PopupItem { Text = lbl, Selected = lbl == "22:00" };
+            });
+            using (var tpop = new PopupMenu(s, timeEntries, maxVisibleRows: 9, minWidthPx: (int)Math.Round(120 * s)) { Location = new Point(-4000, -4000) })
+            {
+                tpop.ShowForTest(hoverIndex: 42); Application.DoEvents();
+                using (var bmp = new Bitmap(tpop.Width, tpop.Height))
+                {
+                    tpop.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    bmp.Save(Path.Combine(outDir, "13-popup-time-" + Theme.ModeName(m) + ".png"));
                 }
             }
         }
