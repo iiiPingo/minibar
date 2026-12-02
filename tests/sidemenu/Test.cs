@@ -314,25 +314,32 @@ static class SideTest
             Ok(w.DisplaysForTest.Displays[0].Brightness == 29 && w.DisplaysForTest.Displays[1].Brightness == 78,
                 "turning Sync off restores independent per-display control");
 
-            // 4. In-app What's new dialog works for both Update available and Up to date apps across themes
+            // 4. In-app What's new overlay works inside MainWindow for Update available and Up to date apps
             Updates(rig, 1);
             var availApp = w.AppsForTest.First(a => a.Def.Name == "Echoa");
             var upToDateApp = w.AppsForTest.First(a => a.Def.Name == "Pulp");
             availApp.Rel.Body = "## New in 1.4.0\n- **Cleaned release card**\n- Fixed `brightness` sync";
             upToDateApp.Rel.Body = "- Latest **v1.3** already installed with `notes` cached";
+            w.ShowPageForTest(1); Application.DoEvents();
+            Ok(!w.WhatsNewForTest.Visible, "in-app What's new overlay is hidden by default");
             foreach (var app in new[] { availApp, upToDateApp })
             {
-                using (var dlg = new WhatsNewDialog(app, 1f) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
-                {
-                    dlg.DisableAutoCloseForTest();
-                    dlg.Show(); Application.DoEvents();
-                    using (var bmp = new Bitmap(dlg.Width, dlg.Height)) dlg.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
-                    dlg.Close();
-                }
+                w.OpenWhatsNewForTest(app);
+                Application.DoEvents();
+                Ok(w.WhatsNewForTest.Visible && w.WhatsNewForTest.CurrentApp == app, "What's new overlay opens inside MainWindow for " + app.Def.Name);
+                using (var bmp = Snap(w)) { }
             }
-            Ok(true, "in-app What's new dialog renders for both Update available and Up to date apps");
+            // Clicking dimmed backdrop outside card closes it
+            typeof(WhatsNewOverlay).GetMethod("OnMouseDown", BindingFlags.NonPublic | BindingFlags.Instance)
+                .Invoke(w.WhatsNewForTest, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 4, 4, 0) });
+            Ok(!w.WhatsNewForTest.Visible, "clicking dimmed backdrop outside card closes What's new overlay");
+            // Switching nav pages closes it
+            w.OpenWhatsNewForTest(availApp);
+            Ok(w.WhatsNewForTest.Visible, "What's new overlay reopened");
+            w.ShowPageForTest(0);
+            Ok(!w.WhatsNewForTest.Visible, "switching nav pages closes What's new overlay");
 
-            // 5. Rounded PopupMenu dropdown: selection, scrolling, keyboard Up/Down/Enter/Esc across themes
+            // 5. Rounded PopupMenu dropdown: selection, scrolling, keyboard Up/Down/Enter/Esc + toggle-close guard
             string picked = null;
             var timeItems = Enumerable.Range(0, 48).Select(i =>
             {
@@ -362,6 +369,33 @@ static class SideTest
                 typeof(PopupMenu).GetMethod("OnKeyDown", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(rpop, new object[] { new KeyEventArgs(Keys.Escape) });
                 Ok(ratePicked == null && !rpop.Visible, "PopupMenu Escape closes cleanly without invoking item");
             }
+            // Toggle-close guard: clicking same trigger pill within ~280ms stays closed, clicking again opens
+            using (var guardOwner = new Control())
+            {
+                PopupMenu.RecordClosedForTest(guardOwner, "start:pick", 1000);
+                Ok(PopupMenu.ShouldSwallowTrigger(guardOwner, "start:pick", 1120) && !PopupMenu.ShouldSwallowTrigger(guardOwner, "start:pick", 1130),
+                    "dropdown toggle guard swallows immediate re-open click once and allows subsequent click");
+                PopupMenu.RecordClosedForTest(guardOwner, "start:pick", 2000);
+                Ok(!PopupMenu.ShouldSwallowTrigger(guardOwner, "start:pick", 2400),
+                    "dropdown toggle guard allows re-open after close window expires");
+            }
+
+            // 6. Live external WMI brightness event + echo suppression + Sync propagation
+            w.ShowPageForTest(2);
+            w.SetDisplaysForTest(FakeDisplays());
+            w.ToggleSyncForTest(false);
+            // Minibar's own recent write echo (<600ms, within 2%) is ignored
+            w.DispStateForTest.RecordWrite(w.DisplaysForTest.Displays[1].Key, 50, long.MaxValue / 2);
+            w.DispStateForTest.ProcessExternalWmiBrightness(null, 50, long.MaxValue / 2 + 100, false, out _, out _);
+            Ok(w.DispStateForTest.IsRecentWriteEcho(w.DisplaysForTest.Displays[1].Key, 50, long.MaxValue / 2 + 100),
+                "WMI echo suppression ignores Minibar's own recent write");
+
+            w.ToggleSyncForTest(true);
+            System.Threading.Thread.Sleep(650);   // let internal clock move past recent-write window
+            w.TriggerExternalWmiForTest(null, 58);
+            Ok(w.DisplaysForTest.Displays[1].Brightness == 58 && w.DisplaysForTest.Displays[0].Brightness == 58
+                && fly.ListForTest.Displays[0].Brightness == 58 && fly.ListForTest.Displays[1].Brightness == 58,
+                "external laptop brightness key event updates Displays + Tray immediately and syncs external display when Sync is on");
         }
         finally { w.Dispose(); SideMenu.RunningHook = null; SideMenu.RefillPathHook = null; }
     }
@@ -1181,7 +1215,18 @@ static class SideTest
         {
             w.DrawToBitmap(all, new Rectangle(Point.Empty, all.Size));
             var o = w.PointToScreen(Point.Empty);
-            return all.Clone(new Rectangle(o.X - w.Left, o.Y - w.Top, w.ClientSize.Width, w.ClientSize.Height), all.PixelFormat);
+            var snap = all.Clone(new Rectangle(o.X - w.Left, o.Y - w.Top, w.ClientSize.Width, w.ClientSize.Height), all.PixelFormat);
+            // DrawToBitmap paints child controls in reverse z-order, so a full-window overlay (What's new) ends up under
+            // the pages; the real window clips siblings. Draw the overlay last so the picture matches what's on screen.
+            var ov = w.WhatsNewForTest;
+            if (ov != null && ov.Visible && ov.Width > 0 && ov.Height > 0)
+                using (var ob = new Bitmap(ov.Width, ov.Height))
+                using (var g = Graphics.FromImage(snap))
+                {
+                    ov.DrawToBitmap(ob, new Rectangle(Point.Empty, ob.Size));
+                    g.DrawImageUnscaled(ob, ov.Left, ov.Top);
+                }
+            return snap;
         }
     }
 
@@ -1282,11 +1327,14 @@ static class SideTest
             string[] names = { "apps", "updates", "displays", "memory", "settings" };
             for (int pg = 0; pg < 5; pg++) { w.ShowPageForTest(pg); Shot("9-" + Theme.ModeName(m) + "-" + (pg + 1) + "-" + names[pg], normalH, true); }
         }
-        // the tray flyout and in-app What's new dialog in every theme
-        w.AppsForTest[0].Rel.Body = "## Highlights\n- **Sync brightness** moves all displays when any slider moves\n- Faster tray popup with instant cached state\n- In-app `What's new` dialog with smooth scrolling\n- Airy spacing on the Displays page";
+        // Settings at smallest width (Apply to all apps sits cleanly on Theme row)
+        w.ShowPageForTest(4);
+        Shot("14-settings-smallest", minH, true);
+        // the tray flyout, in-app What's new overlay on Updates, and rounded PopupMenu dropdowns in every theme
+        w.AppsForTest[0].Rel.Body = "## Highlights\n- **Sync brightness** moves all displays when any slider moves\n- Faster tray popup with instant cached state\n- In-app `What's new` card with smooth scrolling\n- Airy spacing on the Displays page";
         foreach (var m in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
         {
-            Theme.SetMode(m);
+            w.ApplyTheme(m);
             using (var fly = new BrightnessFlyout(s) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
             {
                 fly.ShowForTest(FakeDisplays(), m == ThemeMode.Oled);
@@ -1297,16 +1345,10 @@ static class SideTest
                     bmp.Save(Path.Combine(outDir, "11-flyout-" + Theme.ModeName(m) + ".png"));
                 }
             }
-            using (var dlg = new WhatsNewDialog(w.AppsForTest[0], s) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
-            {
-                dlg.DisableAutoCloseForTest();
-                dlg.Show(); Application.DoEvents();
-                using (var bmp = new Bitmap(dlg.Width, dlg.Height))
-                {
-                    dlg.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
-                    bmp.Save(Path.Combine(outDir, "12-whatsnew-" + Theme.ModeName(m) + ".png"));
-                }
-            }
+            w.ShowPageForTest(1);
+            w.OpenWhatsNewForTest(w.AppsForTest[0]);
+            Shot("12-whatsnew-" + Theme.ModeName(m), normalH, true);
+            w.WhatsNewForTest.CloseCard();
             var rateEntries = new[]
             {
                 new PopupItem { Text = "165 Hz", Selected = true },

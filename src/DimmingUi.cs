@@ -21,11 +21,18 @@ namespace Minibar
     sealed class PopupMenu : Form
     {
         static PopupMenu current;
+        static Control lastClosedOwner;
+        static string lastClosedTrigger;
+        static long lastClosedMs = long.MinValue / 2;
+        static readonly Stopwatch popupClock = Stopwatch.StartNew();
+
         readonly float s;
         readonly List<PopupItem> items;
         readonly Font fItem, fSel;
         readonly SmoothScroller sc;
         readonly Timer fade = new Timer { Interval = 15 };
+        Control ownerCtrl;
+        string triggerId;
         int hover = -1, keyIdx = -1;
         bool closing, allowDeactivateClose = true;
 
@@ -89,6 +96,35 @@ namespace Minibar
             if (current != null && !current.IsDisposed) current.CloseMenu();
         }
 
+        public static bool ShouldSwallowTrigger(Control owner, string trigger, long? nowMs = null, int windowMs = 280)
+        {
+            if (string.IsNullOrEmpty(trigger)) return false;
+            if (current != null && !current.closing && !current.IsDisposed && current.ownerCtrl == owner &&
+                string.Equals(current.triggerId, trigger, StringComparison.Ordinal))
+            {
+                current.CloseMenu();
+                lastClosedOwner = null;
+                lastClosedTrigger = null;
+                return true;
+            }
+            long now = nowMs ?? popupClock.ElapsedMilliseconds;
+            if (lastClosedOwner == owner && string.Equals(lastClosedTrigger, trigger, StringComparison.Ordinal) &&
+                now - lastClosedMs >= 0 && now - lastClosedMs < windowMs)
+            {
+                lastClosedOwner = null;
+                lastClosedTrigger = null;
+                return true;
+            }
+            return false;
+        }
+
+        public static void RecordClosedForTest(Control owner, string trigger, long closedAtMs)
+        {
+            lastClosedOwner = owner;
+            lastClosedTrigger = trigger;
+            lastClosedMs = closedAtMs;
+        }
+
         public IReadOnlyList<PopupItem> ItemsForTest => items;
         public int HoverIndexForTest { get => hover; set { hover = value; Invalidate(); } }
         public int KeyIndexForTest => keyIdx;
@@ -129,10 +165,14 @@ namespace Minibar
             }
         }
 
-        public void OpenAt(Control owner, Rectangle anchorClient)
+        public void OpenAt(Control owner, Rectangle anchorClient, string trigger = null)
         {
             CloseCurrent();
             current = this;
+            ownerCtrl = owner;
+            triggerId = trigger;
+            lastClosedOwner = null;
+            lastClosedTrigger = null;
             var screenAnchor = owner != null ? owner.RectangleToScreen(anchorClient) : anchorClient;
             var wa = Screen.FromRectangle(screenAnchor).WorkingArea;
             int gap = S(5);
@@ -165,6 +205,12 @@ namespace Minibar
             if (closing || IsDisposed) return;
             closing = true;
             if (current == this) current = null;
+            if (ownerCtrl != null && !string.IsNullOrEmpty(triggerId))
+            {
+                lastClosedOwner = ownerCtrl;
+                lastClosedTrigger = triggerId;
+                lastClosedMs = popupClock.ElapsedMilliseconds;
+            }
             fade.Stop();
             Close();
         }
@@ -619,7 +665,7 @@ namespace Minibar
             }
             var m = new PopupMenu(s, entries, maxVisibleRows: 9, minWidthPx: Math.Max(anchor.Width + S(44), S(112)));
             m.FormClosed += (o, e) => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => m.Dispose())); } catch { } };
-            m.OpenAt(this, anchor);
+            m.OpenAt(this, anchor, which + ":pick");
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -651,6 +697,7 @@ namespace Minibar
             }
             else if (id == "start:pick" || id == "end:pick")
             {
+                if (PopupMenu.ShouldSwallowTrigger(this, id)) return;
                 var r = hits.First(h => h.Item2 == id).Item1;
                 OpenTimeMenu(id.StartsWith("start") ? "start" : "end", r);
             }

@@ -370,7 +370,7 @@ namespace Minibar
             return null;
         }
 
-        void OpenRateMenu(DisplayInfo d, Rectangle anchor)
+        void OpenRateMenu(DisplayInfo d, Rectangle anchor, string trigger)
         {
             var entries = new List<PopupItem>();
             foreach (int hz in d.RefreshRates)
@@ -380,10 +380,10 @@ namespace Minibar
             }
             var m = new PopupMenu(s, entries, maxVisibleRows: 8, minWidthPx: Math.Max(anchor.Width, S(104)));
             m.FormClosed += (o, e) => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => m.Dispose())); } catch { } };
-            m.OpenAt(this, anchor);
+            m.OpenAt(this, anchor, trigger);
         }
 
-        void OpenInputMenu(DisplayInfo d, Rectangle anchor)
+        void OpenInputMenu(DisplayInfo d, Rectangle anchor, string trigger)
         {
             var entries = new List<PopupItem>();
             foreach (var opt in d.Inputs)
@@ -393,7 +393,7 @@ namespace Minibar
             }
             var m = new PopupMenu(s, entries, maxVisibleRows: 8, minWidthPx: Math.Max(anchor.Width, S(132)));
             m.FormClosed += (o, e) => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => m.Dispose())); } catch { } };
-            m.OpenAt(this, anchor);
+            m.OpenAt(this, anchor, trigger);
         }
 
         DisplayInfo SliderAt(Point p)
@@ -419,8 +419,9 @@ namespace Minibar
             var pill = PillAt(e.Location);
             if (pill != null)
             {
-                if (pill.Item2.EndsWith("#rate", StringComparison.Ordinal)) OpenRateMenu(pill.Item3, pill.Item1);
-                else if (pill.Item2.EndsWith("#input", StringComparison.Ordinal)) OpenInputMenu(pill.Item3, pill.Item1);
+                if (PopupMenu.ShouldSwallowTrigger(this, pill.Item2)) return;
+                if (pill.Item2.EndsWith("#rate", StringComparison.Ordinal)) OpenRateMenu(pill.Item3, pill.Item1, pill.Item2);
+                else if (pill.Item2.EndsWith("#input", StringComparison.Ordinal)) OpenInputMenu(pill.Item3, pill.Item1, pill.Item2);
                 return;
             }
             var d = SliderAt(e.Location);

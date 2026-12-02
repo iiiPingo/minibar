@@ -40,9 +40,11 @@ namespace Minibar
         readonly DisplayStateStore dispState = new DisplayStateStore();
         readonly Stopwatch brightClock = Stopwatch.StartNew();
         readonly NightSession nightSession = new NightSession();
-        Timer nightTimer, dimStepTimer;
-        bool pendingDimNow, pendingScheduleEval;
-        WhatsNewDialog whatsNewDlg;
+        Timer nightTimer, dimStepTimer, wmiSyncTick;
+        readonly Coalescer wmiSyncCo = new Coalescer();
+        WmiBrightnessWatcher wmiWatcher;
+        bool pendingDimNow, pendingScheduleEval, windowClosing;
+        WhatsNewOverlay whatsNew;
         readonly ToolTip tips = new ToolTip();
         readonly AppInfo self = new AppInfo(Catalog.Minibar);
         UpdateList ulist;
@@ -112,6 +114,9 @@ namespace Minibar
             BuildMemory();
             BuildSettings();
             BuildSide();
+            whatsNew = new WhatsNewOverlay(s) { Dock = DockStyle.Fill, Visible = false };
+            whatsNew.Closed += () => Invalidate();
+            Controls.Add(whatsNew);
             ShowPage(0);
 
             // first look: find every app, read start-with-Windows, then keep the running state fresh while the window is open
@@ -127,6 +132,8 @@ namespace Minibar
             timer.Start();
             if (st.BrightnessTray) { UpdateTray(); TrayPromote.Start(); }
             if (st.NightDim) StartNightSchedule();
+            if (st.SyncBrightness) RefreshDisplaysQuick();
+            UpdateWmiWatcher();
         }
 
         // --tray (start with Windows): only the tray icon, the window comes up when it's opened
@@ -151,6 +158,11 @@ namespace Minibar
             Theme.ApplyTitleBar(Handle);   // dark / OLED / light caption (Win11)
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Theme.Bg);
+        }
+
         protected override void WndProc(ref Message m)
         {
             // a screen plugged in or out, or its resolution / refresh rate / scale changed: update the Displays cards (bursts come together)
@@ -171,11 +183,12 @@ namespace Minibar
             {
                 // Minibar was opened again: bring this window up instead
                 closeWhenDone = false;
-                if (!Visible) RestoreFromTray();
-                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-                Show();
-                Activate();
-                try { Native.SetForegroundWindow(Handle); } catch { }
+                if (!Visible || WindowState == FormWindowState.Minimized) RestoreFromTray();
+                else
+                {
+                    Activate();
+                    try { Native.SetForegroundWindow(Handle); } catch { }
+                }
                 return;
             }
             base.WndProc(ref m);
@@ -184,6 +197,7 @@ namespace Minibar
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            UpdateWmiWatcher();
             if (st.CheckUpdates && DateTime.UtcNow - st.LastCheck > TimeSpan.FromHours(1)) CheckForUpdates(false);
             UpdateCheckedText();
         }
@@ -191,17 +205,23 @@ namespace Minibar
         protected override void OnActivated(EventArgs e)
         {
             base.OnActivated(e);
-            // back from an installer or another app: things may have changed
-            var fizz = apps.FirstOrDefault(a => a.Def.Name == "Fizz");
-            if (fizz != null && fizz.Found) Apps.CheckFizz(fizz);
-            Rescan();
-            MemoryTimer();
-            if (page == DisplaysPage) RefreshDisplays(false);   // brightness may have changed with the monitor's buttons or Fn keys
+            UpdateWmiWatcher();
+            // Defer refreshes cleanly after paint completes so restoring/activating never blocks UI rendering
+            Ui(() =>
+            {
+                var fizz = apps.FirstOrDefault(a => a.Def.Name == "Fizz");
+                if (fizz != null && fizz.Found)
+                    Task.Run(() => { try { Apps.CheckFizz(fizz); } catch { } Ui(() => list.Invalidate()); });
+                Rescan();
+                MemoryTimer();
+                if (page == DisplaysPage) RefreshDisplays(false);   // brightness may have changed with the monitor's buttons or Fn keys
+            });
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape && whatsNew != null && whatsNew.Visible) { whatsNew.CloseCard(); e.Handled = true; return; }
             if (e.KeyCode == Keys.Escape) { if (TrayRules.CloseHides(st.BrightnessTray)) HideToTray(); else Close(); e.Handled = true; }
             else if (e.KeyCode == Keys.F5) { LookAgain(); e.Handled = true; }
             else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D5) { ShowPage(e.KeyCode - Keys.D1); e.Handled = true; }
@@ -237,12 +257,15 @@ namespace Minibar
                 Hide();
                 return;
             }
+            windowClosing = true;
             timer?.Stop();
             dispDebounce?.Stop();
             nightTimer?.Stop(); nightTimer?.Dispose();
             dimStepTimer?.Stop(); dimStepTimer?.Dispose();
+            wmiSyncTick?.Stop(); wmiSyncTick?.Dispose();
+            wmiWatcher?.Dispose(); wmiWatcher = null;
             PopupMenu.CloseCurrent();
-            if (whatsNewDlg != null && !whatsNewDlg.IsDisposed) { whatsNewDlg.Close(); whatsNewDlg = null; }
+            whatsNew?.CloseCard();
             dsvc?.Dispose();
             memTimer?.Stop();
             msvc?.Dispose();
@@ -257,13 +280,22 @@ namespace Minibar
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (WindowState == FormWindowState.Minimized && st.MinimizeToTray && Visible) HideToTray();
+            if (WindowState == FormWindowState.Minimized && st.MinimizeToTray && Visible) { HideToTray(); }
             RefreshSide(true);
+            // after the side menu is laid out again, so the dimmed backdrop behind What's new isn't stale
+            if (whatsNew != null && whatsNew.Visible && WindowState != FormWindowState.Minimized)
+                whatsNew.RefreshBackdrop(CaptureClientBackdrop());
             Invalidate();
             MemoryTimer();
+            UpdateWmiWatcher();
         }
 
-        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); MemoryTimer(); }
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            MemoryTimer();
+            UpdateWmiWatcher();
+        }
 
         // ------------------------------------------------------------ the tray icon: one icon for minimize to tray (only while hidden)
         // and the brightness slider (always there; left click opens the flyout)
@@ -306,6 +338,7 @@ namespace Minibar
             flyout.UserBrightnessPreview += (d, v) => OnBrightnessPreview(d, v);
             flyout.UserBrightnessChanged += (d, v) => OnUserBrightnessCommit(d, v);
             flyout.DimNowClicked += () => ToggleDimNow();
+            flyout.VisibleChanged += (o, e) => UpdateWmiWatcher();
         }
 
         void TrayClick()
@@ -334,12 +367,15 @@ namespace Minibar
         {
             try
             {
+                PopupMenu.CloseCurrent();
+                whatsNew?.CloseCard();
                 if (WindowState != FormWindowState.Minimized) trayMax = WindowState == FormWindowState.Maximized;
                 else trayMax = st.Window.Width < 0;
                 inTray = true;
-                UpdateTray();
-                ShowInTaskbar = false;
+                // Hide without changing ShowInTaskbar (toggling ShowInTaskbar destroys & recreates the HWND, flashing white/black)
                 Hide();
+                UpdateTray();
+                UpdateWmiWatcher();
             }
             catch (Exception ex) { Log.Crash(ex); }
         }
@@ -348,21 +384,38 @@ namespace Minibar
         {
             bool max = inTray ? trayMax : st.Window.Width < 0;
             inTray = false;
-            ShowInTaskbar = true;
-            Show();
+            if (!IsHandleCreated) CreateHandle();
+            Theme.ApplyTitleBar(Handle);
             WindowState = max ? FormWindowState.Maximized : FormWindowState.Normal;
+            Show();
+            Invalidate(true);
+            Update();   // finish painting cleanly in Theme.Bg before activating or running background updates
             Activate();
             try { Native.SetForegroundWindow(Handle); } catch { }
             UpdateTray();
-            Rescan();
-            if (st.CheckUpdates && DateTime.UtcNow - st.LastCheck > TimeSpan.FromHours(6)) CheckForUpdates(false);
+            UpdateWmiWatcher();
+            Ui(() =>
+            {
+                Rescan();
+                if (st.CheckUpdates && DateTime.UtcNow - st.LastCheck > TimeSpan.FromHours(6)) CheckForUpdates(false);
+            });
         }
 
         // ------------------------------------------------------------ pages
+        sealed class PagePanel : Panel
+        {
+            public PagePanel()
+            {
+                DoubleBuffered = true;
+                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            }
+            protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(BackColor);
+        }
+
         Panel NewPage(string title, string subtitle, out Label sub)
         {
             var c = Content;
-            var p = new Panel { Location = c.Location, Size = c.Size, BackColor = Theme.Bg, Visible = false, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            var p = new PagePanel { Location = c.Location, Size = c.Size, BackColor = Theme.Bg, Visible = false, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
             p.Controls.Add(new Label { Text = title, Font = fTitle, ForeColor = Theme.Text, AutoSize = true, Location = new Point(0, 0), BackColor = Theme.Bg });
             sub = new Label { Text = subtitle ?? "", Font = fSmall, ForeColor = Theme.Sub, AutoSize = false, Size = new Size(c.Width, S(28)), Location = new Point(0, S(39)), AutoEllipsis = true, BackColor = Theme.Bg, UseMnemonic = false, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             p.Controls.Add(sub);
@@ -437,6 +490,7 @@ namespace Minibar
             {
                 st.SyncBrightness = syncToggle.On;
                 st.Save();
+                UpdateWmiWatcher();
                 RelayoutDisplays();
             };
             p.Controls.Add(syncToggle);
@@ -539,7 +593,74 @@ namespace Minibar
                 dispDebounce.Stop();
                 if (page == DisplaysPage && Visible && WindowState != FormWindowState.Minimized) RefreshDisplays(true); else dispStale = true;
             };
+            wmiSyncTick = new Timer { Interval = 30 };
+            wmiSyncTick.Tick += (o, e) => PumpWmiSync(false);
             RelayoutDisplays();
+        }
+
+        void UpdateWmiWatcher()
+        {
+            try
+            {
+                if (windowClosing) { wmiWatcher?.Stop(); return; }
+                bool need = st.SyncBrightness || (Visible && WindowState != FormWindowState.Minimized) || (flyout != null && flyout.Visible);
+                if (need)
+                {
+                    if (wmiWatcher == null)
+                    {
+                        wmiWatcher = new WmiBrightnessWatcher(Ui);
+                        wmiWatcher.BrightnessChanged += (inst, pct) => OnExternalWmiBrightness(inst, pct);
+                    }
+                    wmiWatcher.Start();
+                }
+                else
+                {
+                    wmiWatcher?.Stop();
+                }
+            }
+            catch { }
+        }
+
+        void OnExternalWmiBrightness(string inst, int pct)
+        {
+            try
+            {
+                if (dispState.Displays.Count == 0) { RefreshDisplaysQuick(); return; }
+                long nowMs = brightClock.ElapsedMilliseconds;
+                if (!dispState.ProcessExternalWmiBrightness(inst, pct, nowMs, st.SyncBrightness, out var target, out var syncTargets))
+                    return;
+
+                dlist?.ApplyBrightnessDisplay(target.Key, target.Brightness);
+                flyout?.SyncBrightness(target.Key, target.Brightness, null);
+
+                if (st.SyncBrightness && syncTargets.Count > 0)
+                {
+                    int? pushed = wmiSyncCo.Push(pct, nowMs);
+                    foreach (var kv in syncTargets)
+                    {
+                        dlist?.ApplyBrightnessDisplay(kv.Key, kv.Value);
+                        flyout?.SyncBrightness(kv.Key, kv.Value, null);
+                        if (pushed != null) dsvc?.Set(kv.Key, pushed.Value);
+                    }
+                    if (wmiSyncCo.HasPending && wmiSyncTick != null && !wmiSyncTick.Enabled) wmiSyncTick.Start();
+                    OnUserBrightnessChange(target, pct);
+                }
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        void PumpWmiSync(bool final)
+        {
+            if (!wmiSyncCo.HasPending) { wmiSyncTick?.Stop(); return; }
+            long nowMs = brightClock.ElapsedMilliseconds;
+            var v = final ? wmiSyncCo.Flush(nowMs) : wmiSyncCo.Tick(nowMs);
+            if (v != null && st.SyncBrightness)
+            {
+                foreach (var d in dispState.Displays)
+                    if (!d.Internal && d.State == BrightState.Ok && d.Key != null)
+                        dsvc?.Set(d.Key, v.Value);
+            }
+            if (!wmiSyncCo.HasPending) wmiSyncTick?.Stop();
         }
 
         void OnBrightnessPreview(DisplayInfo source, int pct)
@@ -873,10 +994,10 @@ namespace Minibar
             p.AutoScroll = true;
             Ux.Dark(p);
             int y = S(70), w = p.Width;
-            var thL = Lbl(p, "Theme", 0, y, S(120), S(36), Theme.Text, fBody);
+            var thL = Lbl(p, "Theme", 0, y, S(112), S(36), Theme.Text, fBody);
             thL.TextAlign = ContentAlignment.MiddleLeft;
             thL.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            themePick = new Segmented(s, "Dark", "OLED", "Light") { Location = new Point(S(120), y), Anchor = AnchorStyles.Top | AnchorStyles.Left };
+            themePick = new Segmented(s, "Dark", "OLED", "Light") { Location = new Point(S(112), y), Width = S(246), Anchor = AnchorStyles.Top | AnchorStyles.Left };
             themePick.Index = (int)Theme.ParseMode(st.Theme);
             themePick.Picked += i =>
             {
@@ -888,12 +1009,17 @@ namespace Minibar
             };
             p.Controls.Add(themePick);
             themePick.BringToFront();
+
+            var applyThemeBtn = new FlatBtn("Apply to all apps", s) { Location = new Point(themePick.Right + S(12), y + S(1)), Size = new Size(S(156), S(34)), Anchor = AnchorStyles.Top | AnchorStyles.Left };
+            applyThemeBtn.Click += (o, e) => ApplyThemeToAllApps(quiet: false);
+            tips.SetToolTip(applyThemeBtn, "Copies this theme and colour to your installed apps");
+            p.Controls.Add(applyThemeBtn);
             y += S(52);
 
-            var accL = Lbl(p, "Accent colour", 0, y, S(120), S(36), Theme.Text, fBody);
+            var accL = Lbl(p, "Accent colour", 0, y, S(112), S(36), Theme.Text, fBody);
             accL.TextAlign = ContentAlignment.MiddleLeft;
             accL.Anchor = AnchorStyles.Top | AnchorStyles.Left;   // stretching with the window made it cover the swatches
-            var sw = new SwatchRow(s) { Location = new Point(S(120), y), Width = w - S(120), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            var sw = new SwatchRow(s) { Location = new Point(S(112), y), Width = w - S(112), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             Theme.TryHex(st.Accent, out var cur);
             sw.Value = st.Accent.Length == 0 ? Theme.DefaultAccent : cur;
             sw.Picked += c =>
@@ -906,21 +1032,17 @@ namespace Minibar
             };
             p.Controls.Add(sw);
             sw.BringToFront();
-            y += S(48);
+            y += S(44);
 
-            var applyThemeBtn = new FlatBtn("Apply to all apps", s) { Location = new Point(S(120), y), Width = S(162), Anchor = AnchorStyles.Top | AnchorStyles.Left };
-            applyThemeBtn.Click += (o, e) => ApplyThemeToAllApps(quiet: false);
-            p.Controls.Add(applyThemeBtn);
-            applyThemeNote = Lbl(p, "", S(292), y, w - S(292), S(32), Theme.Sub, fSmall);
+            applyThemeNote = Lbl(p, "", S(112), y, w - S(112), S(18), Theme.Sub, fSmall);
             applyThemeNote.TextAlign = ContentAlignment.MiddleLeft;
-            y += S(36);
-            Lbl(p, "Copies this theme and colour to your installed apps", S(120), y, w - S(120), S(20), Theme.Dim, fSmall);
-            y += S(28);
+            y += S(24);
+
             var autoSyncT = new Toggle("Auto-sync theme to apps", s) { Location = new Point(0, y), Width = w, Hint = "Updates your other apps automatically whenever you change theme or colour here", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             autoSyncT.On = st.AutoSyncTheme;
             autoSyncT.Changed += () => { st.AutoSyncTheme = autoSyncT.On; st.Save(); };
             p.Controls.Add(autoSyncT);
-            y += S(58);
+            y += S(56);
 
             var trayT = new Toggle("Minimize to tray", s) { Location = new Point(0, y), Width = w, Hint = "Minimizing hides Minibar to a tray icon. The icon is only there while it's hidden.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             trayT.On = st.MinimizeToTray;
@@ -1338,18 +1460,8 @@ namespace Minibar
                         if (AutoMay(a)) { if (a.Def.Self) StartSelfUpdate(); else StartInstall(a); }
                         break;
                     case "notes":
-                        if (a.Rel != null)
-                        {
-                            if (whatsNewDlg != null && !whatsNewDlg.IsDisposed) { whatsNewDlg.Close(); whatsNewDlg = null; }
-                            whatsNewDlg = new WhatsNewDialog(a, s);
-                            var wa = Screen.FromControl(this).WorkingArea;
-                            int dx = Math.Max(wa.Left + S(12), Math.Min(Left + (Width - whatsNewDlg.Width) / 2, wa.Right - whatsNewDlg.Width - S(12)));
-                            int dy = Math.Max(wa.Top + S(12), Math.Min(Top + (Height - whatsNewDlg.Height) / 2, wa.Bottom - whatsNewDlg.Height - S(12)));
-                            whatsNewDlg.Location = new Point(dx, dy);
-                            whatsNewDlg.FormClosed += (o, e) => { whatsNewDlg?.Dispose(); whatsNewDlg = null; };
-                            whatsNewDlg.Show(this);
-                            whatsNewDlg.Activate();
-                        }
+                        if (a.Rel != null && whatsNew != null)
+                            whatsNew.OpenCard(a, CaptureClientBackdrop());
                         break;
                     case "rollback": RollBack(a); break;
                 }
@@ -1859,12 +1971,36 @@ namespace Minibar
 
         void ShowPage(int i)
         {
+            whatsNew?.CloseCard();
             page = i;
             for (int k = 0; k < pagePanels.Count; k++) pagePanels[k].Visible = k == i;
             if (i == 1) { RefreshBackups(); UpdateCheckedText(); }
             if (i == DisplaysPage && dispStale) RefreshDisplays(false);
             MemoryTimer();
             Invalidate();
+        }
+
+        Bitmap CaptureClientBackdrop()
+        {
+            try
+            {
+                bool wasVisible = whatsNew != null && whatsNew.Visible;
+                if (wasVisible) whatsNew.Visible = false;
+                using (var all = new Bitmap(Math.Max(1, Width), Math.Max(1, Height)))
+                {
+                    DrawToBitmap(all, new Rectangle(Point.Empty, all.Size));
+                    Point o;
+                    try { o = IsHandleCreated ? PointToScreen(Point.Empty) : Point.Empty; } catch { o = Point.Empty; }
+                    int cx = Math.Max(0, Math.Min(o.X - Left, all.Width - 1));
+                    int cy = Math.Max(0, Math.Min(o.Y - Top, all.Height - 1));
+                    int cw = Math.Max(1, Math.Min(ClientSize.Width, all.Width - cx));
+                    int ch = Math.Max(1, Math.Min(ClientSize.Height, all.Height - cy));
+                    var snap = all.Clone(new Rectangle(cx, cy, cw, ch), all.PixelFormat);
+                    if (wasVisible && whatsNew != null) whatsNew.Visible = true;
+                    return snap;
+                }
+            }
+            catch { return null; }
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1932,8 +2068,14 @@ namespace Minibar
                 if (IsHandleCreated) Theme.ApplyTitleBar(Handle);
                 Ux.Retheme();
                 sideSig = null;
+                whatsNew?.ApplyLook();
                 RefreshAll(this);
                 Update();
+                if (whatsNew != null && whatsNew.Visible)
+                {
+                    whatsNew.RefreshBackdrop(CaptureClientBackdrop());
+                    Update();
+                }
             }
             catch (Exception ex) { Log.Crash(ex); }
         }
@@ -1971,11 +2113,13 @@ namespace Minibar
         public BrightnessFlyout FlyoutForTest { get { EnsureFlyout(); return flyout; } }
         public void TriggerFlyoutOpenForTest() { EnsureFlyout(); flyout.Open(new Point(-4000, -4000), nightSession.DimNowActive); }
         public void ToggleNightScheduleForTest(bool on) { nightToggle.On = on; st.NightDim = on; if (on) StartNightSchedule(); else StopNightSchedule(); RelayoutDisplays(); }
-        public void ToggleSyncForTest(bool on) { syncToggle.On = on; st.SyncBrightness = on; RelayoutDisplays(); }
+        public void ToggleSyncForTest(bool on) { syncToggle.On = on; st.SyncBrightness = on; UpdateWmiWatcher(); RelayoutDisplays(); }
+        public void TriggerExternalWmiForTest(string inst, int pct) => OnExternalWmiBrightness(inst, pct);
         public AppInfo SelfForTest => self;
         public UpdateList UpdatesForTest => ulist;
         public FlatBtn AppsUpdateAllBtnForTest => appsUpdateAllBtn;
         public void UpdateAppsHeaderForTest() => UpdateAppsHeader();
+        public WhatsNewOverlay WhatsNewForTest => whatsNew;
         public void OpenWhatsNewForTest(AppInfo a) => OnUpdateAct(a, "notes");
     }
 }

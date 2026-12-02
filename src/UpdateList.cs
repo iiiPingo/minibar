@@ -267,117 +267,124 @@ namespace Minibar
         }
     }
 
-    // In-app themed release notes card ("What's new"): clean bullets, Lexend typography, smooth scrolling,
-    // closes on Esc, close button, or clicking outside, with a subtle fallback "View on GitHub" footer link.
-    sealed class WhatsNewDialog : Form
+    // In-app themed release notes card ("What's new") rendered centered inside MainWindow over a dimmed backdrop.
+    // Hidden by default; closes on Esc, Close/X button, clicking outside the card, or switching nav pages.
+    sealed class WhatsNewOverlay : MbControl
     {
-        readonly AppInfo app;
-        readonly float s;
+        AppInfo app;
+        Bitmap backdrop;
         readonly NotesBody bodyView;
+        readonly CloseIconBtn closeX;
         readonly FlatBtn closeBtn;
         readonly LinkLbl githubLink;
-        readonly Font fTitle, fSub, fFoot, fCloseGlyph;
-        bool allowDeactivateClose = true;
+        readonly Font fTitle, fSub;
+        public event Action Closed;
 
-        int S(float v) => (int)Math.Round(v * s);
-
-        public WhatsNewDialog(AppInfo app, float scale)
+        public WhatsNewOverlay(float scale) : base(scale)
         {
-            this.app = app;
-            s = scale;
-            Text = (app?.Def?.Name ?? "Minibar") + " release notes";
-            Icon = Theme.AppIcon;
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterParent;
-            AutoScaleMode = AutoScaleMode.None;
-            KeyPreview = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-
+            Visible = false;
+            SetStyle(ControlStyles.Selectable, true);
             fTitle = Theme.UiTitle(13f);
             fSub = Theme.Ui(9f);
-            fFoot = Theme.Ui(8.75f);
-            fCloseGlyph = Theme.Ui(11f);
 
-            int cardW = S(500), cardH = S(410);
-            ClientSize = new Size(cardW, cardH);
-
-            int pad = S(22), headerH = S(78), footH = S(54);
-            string notes = Updater.CleanNotes(app?.Rel?.Body);
-            bodyView = new NotesBody(s, notes)
+            bodyView = new NotesBody(s, "");
+            closeX = new CloseIconBtn(s);
+            closeX.Click += (o, e) => CloseCard();
+            closeBtn = new FlatBtn("Close", s, false) { Size = new Size(S(92), S(32)) };
+            closeBtn.Click += (o, e) => CloseCard();
+            githubLink = new LinkLbl("View on GitHub", s) { Size = new Size(S(140), S(28)) };
+            githubLink.Click += (o, e) =>
             {
-                Location = new Point(pad, headerH),
-                Size = new Size(cardW - pad * 2, cardH - headerH - footH)
+                if (app?.Rel?.Repo == null) return;
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app.Rel.PageUrl) { UseShellExecute = true })?.Dispose(); }
+                catch (Exception ex) { Log.Crash(ex); }
             };
-            Controls.Add(bodyView);
 
-            var closeX = new CloseIconBtn(s)
-            {
-                Location = new Point(cardW - pad - S(28), S(18)),
-                Size = new Size(S(28), S(28))
-            };
-            closeX.Click += (o, e) => Close();
-            Controls.Add(closeX);
-
-            closeBtn = new FlatBtn("Close", s, false)
-            {
-                Size = new Size(S(92), S(32)),
-                Location = new Point(cardW - pad - S(92), cardH - S(11) - S(32))
-            };
-            closeBtn.Click += (o, e) => Close();
-            Controls.Add(closeBtn);
-
-            if (app?.Rel?.Repo != null && app.Rel.Problem != "missing")
-            {
-                githubLink = new LinkLbl("View on GitHub", s)
-                {
-                    Location = new Point(pad, cardH - S(13) - S(28)),
-                    Size = new Size(S(140), S(28))
-                };
-                githubLink.Click += (o, e) =>
-                {
-                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app.Rel.PageUrl) { UseShellExecute = true })?.Dispose(); }
-                    catch (Exception ex) { Log.Crash(ex); }
-                };
-                Controls.Add(githubLink);
-            }
-
+            Controls.AddRange(new Control[] { bodyView, closeX, closeBtn, githubLink });
             ApplyLook();
         }
 
-        void ApplyLook()
+        public AppInfo CurrentApp => app;
+        public Rectangle CardRectForTest => CardRect();
+
+        Rectangle CardRect()
+        {
+            int cw = Math.Min(S(500), Math.Max(S(320), Width - S(80)));
+            int ch = Math.Min(S(410), Math.Max(S(260), Height - S(64)));
+            return new Rectangle((Width - cw) / 2, (Height - ch) / 2, cw, ch);
+        }
+
+        public void ApplyLook()
         {
             BackColor = Theme.Bg;
             bodyView.BackColor = Theme.Bg;
+            closeX.BackColor = Theme.Bg;
             closeBtn.BackColor = Theme.Bg;
-            if (githubLink != null) githubLink.BackColor = Theme.Bg;
+            githubLink.BackColor = Theme.Bg;
+            Invalidate(true);
         }
 
-        public void DisableAutoCloseForTest() { allowDeactivateClose = false; }
-
-        protected override void OnHandleCreated(EventArgs e)
+        public void OpenCard(AppInfo target, Bitmap backdropSnapshot)
         {
-            base.OnHandleCreated(e);
-            try
-            {
-                int round = 2;
-                Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
-                int border = Theme.ColorRef(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.TileEdge);
-                Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
-            }
-            catch { }
+            app = target;
+            backdrop?.Dispose();
+            backdrop = backdropSnapshot;
+            ApplyLook();
+            bodyView.SetNotes(Updater.CleanNotes(app?.Rel?.Body));
+            githubLink.Visible = app?.Rel?.Repo != null && app.Rel.Problem != "missing";
+            LayoutCard();
+            Visible = true;
+            BringToFront();
+            Focus();
+            Invalidate(true);
+        }
+
+        public void CloseCard()
+        {
+            if (!Visible && app == null) return;
+            Visible = false;
+            app = null;
+            backdrop?.Dispose();
+            backdrop = null;
+            Closed?.Invoke();
+        }
+
+        public void RefreshBackdrop(Bitmap snapshot)
+        {
+            backdrop?.Dispose();
+            backdrop = snapshot;
+            LayoutCard();
+            Invalidate(true);
+        }
+
+        void LayoutCard()
+        {
+            var c = CardRect();
+            int pad = S(22), headerH = S(78), footH = S(54);
+            closeX.Bounds = new Rectangle(c.Right - pad - S(28), c.Y + S(18), S(28), S(28));
+            bodyView.Bounds = new Rectangle(c.X + pad, c.Y + headerH, Math.Max(S(120), c.Width - pad * 2), Math.Max(S(80), c.Height - headerH - footH));
+            closeBtn.Bounds = new Rectangle(c.Right - pad - S(92), c.Bottom - S(11) - S(32), S(92), S(32));
+            githubLink.Bounds = new Rectangle(c.X + pad, c.Bottom - S(13) - S(28), S(140), S(28));
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Visible) LayoutCard();
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (e.KeyCode == Keys.Escape) { Close(); e.Handled = true; }
+            if (e.KeyCode == Keys.Escape) { CloseCard(); e.Handled = true; }
         }
 
-        protected override void OnDeactivate(EventArgs e)
+        protected override void OnMouseDown(MouseEventArgs e)
         {
-            base.OnDeactivate(e);
-            if (allowDeactivateClose && Visible) BeginInvoke((Action)(() => { if (!IsDisposed) Close(); }));
+            base.OnMouseDown(e);
+            Focus();
+            if (e.Button == MouseButtons.Left && !CardRect().Contains(e.Location))
+                CloseCard();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -385,30 +392,48 @@ namespace Minibar
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.Clear(Theme.Bg);
+
+            if (backdrop != null) g.DrawImageUnscaled(backdrop, 0, 0);
+            else g.Clear(Theme.Bg);
+            using (var dim = new SolidBrush(Color.FromArgb(Theme.IsLight ? 95 : 155, 0, 0, 0)))
+                g.FillRectangle(dim, ClientRectangle);
+
+            var c = CardRect();
+            for (int i = 4; i >= 1; i--)
+                Theme.Fill(g, new RectangleF(c.X - i * 1.2f, c.Y + S(2) + i * 1.4f, c.Width + i * 2.4f, c.Height + i * 2.0f),
+                    Color.FromArgb(Theme.IsLight ? 14 : 28, 0, 0, 0), S(12) + i);
+
+            var cf = new RectangleF(c.X + 0.5f, c.Y + 0.5f, c.Width - 1f, c.Height - 1f);
+            Theme.Fill(g, cf, Theme.Bg, S(12));
+            Color edge = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.TileEdge;
+            Theme.Stroke(g, cf, edge, S(12), Math.Max(1, s));
 
             int pad = S(22);
-            var ir = new Rectangle(pad, S(20), S(36), S(36));
+            var ir = new Rectangle(c.X + pad, c.Y + S(20), S(36), S(36));
             if (app?.Def?.Self == true) Theme.DrawLogo(g, ir);
             else if (app?.Icon != null) Theme.DrawIcon(g, app.Icon, ir, 1f);
             else if (app?.Def != null) { Theme.Fill(g, ir, Theme.Field, S(9)); TextRenderer.DrawText(g, app.Def.Name.Substring(0, 1), Theme.UiTitle(13f), ir, Theme.Sub, Ux.C); }
 
-            int tx = ir.Right + S(14), maxW = ClientSize.Width - tx - pad - S(36);
+            int tx = ir.Right + S(14), maxW = Math.Max(S(60), c.Right - pad - S(36) - tx);
             string ver = app?.Rel?.Label != null ? " v" + app.Rel.Label : "";
             string name = (app?.Def?.Name ?? "Minibar") + ver;
-            TextRenderer.DrawText(g, name, fTitle, new Rectangle(tx, S(18), maxW, S(24)), Theme.Text, Ux.L);
+            TextRenderer.DrawText(g, name, fTitle, new Rectangle(tx, c.Y + S(18), maxW, S(24)), Theme.Text, Ux.L);
 
             string sub = "What's new";
             if (!string.IsNullOrEmpty(app?.Rel?.Published)) sub += "  \u00b7  " + Updater.Nice(app.Rel.Published);
-            TextRenderer.DrawText(g, sub, fSub, new Rectangle(tx, S(43), maxW, S(18)), Theme.Sub, Ux.L);
+            TextRenderer.DrawText(g, sub, fSub, new Rectangle(tx, c.Y + S(43), maxW, S(18)), Theme.Sub, Ux.L);
 
             using (var pen = new Pen(Theme.Divider, Math.Max(1, s)))
             {
-                g.DrawLine(pen, pad, S(70), ClientSize.Width - pad, S(70));
-                g.DrawLine(pen, pad, ClientSize.Height - S(54), ClientSize.Width - pad, ClientSize.Height - S(54));
+                g.DrawLine(pen, c.X + pad, c.Y + S(70), c.Right - pad, c.Y + S(70));
+                g.DrawLine(pen, c.X + pad, c.Bottom - S(54), c.Right - pad, c.Bottom - S(54));
             }
-            if (Theme.Hairline != Color.Empty || Theme.Mode == ThemeMode.Dark)
-                Theme.Stroke(g, new RectangleF(0.5f, 0.5f, ClientSize.Width - 1, ClientSize.Height - 1), Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.TileEdge, S(10), Math.Max(1, s));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { backdrop?.Dispose(); backdrop = null; fTitle.Dispose(); fSub.Dispose(); }
+            base.Dispose(disposing);
         }
 
         sealed class CloseIconBtn : MbControl
@@ -426,6 +451,7 @@ namespace Minibar
                 if (hov) Theme.Fill(g, new RectangleF(0, 0, Width - 1, Height - 1), Theme.Hover, S(6));
                 TextRenderer.DrawText(g, "\u2715", fX, new Rectangle(0, 0, Width, Height), hov ? Theme.Text : Theme.Sub, Ux.C);
             }
+            protected override void Dispose(bool disposing) { if (disposing) fX.Dispose(); base.Dispose(disposing); }
         }
 
         sealed class LinkLbl : MbControl
@@ -441,11 +467,12 @@ namespace Minibar
                 g.Clear(Theme.Bg);
                 TextRenderer.DrawText(g, Text, f, new Rectangle(0, 0, Width, Height), hov ? Theme.Text : Theme.Dim, Ux.L);
             }
+            protected override void Dispose(bool disposing) { if (disposing) f.Dispose(); base.Dispose(disposing); }
         }
 
         sealed class NotesBody : MbControl
         {
-            readonly string[] lines;
+            string[] lines;
             readonly Font fBody, fBullet;
             readonly SmoothScroller sc;
             int contentH;
@@ -455,9 +482,16 @@ namespace Minibar
                 fBody = Theme.Ui(9.5f);
                 fBullet = Theme.UiSemi(9.5f);
                 sc = new SmoothScroller(this, () => contentH - Height) { S = v => S(v) };
+                SetNotes(cleanNotes);
+            }
+
+            public void SetNotes(string cleanNotes)
+            {
                 lines = string.IsNullOrWhiteSpace(cleanNotes)
                     ? new[] { "No release notes were included with this version." }
                     : cleanNotes.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+                sc.JumpTo(0);
+                Invalidate();
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -498,7 +532,7 @@ namespace Minibar
             protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); sc.MouseUp(e); }
             protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); }
             protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(64)); }
-            protected override void Dispose(bool disposing) { if (disposing) sc.Dispose(); base.Dispose(disposing); }
+            protected override void Dispose(bool disposing) { if (disposing) { sc.Dispose(); fBody.Dispose(); fBullet.Dispose(); } base.Dispose(disposing); }
         }
     }
 }

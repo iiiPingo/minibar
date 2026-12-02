@@ -25,6 +25,7 @@ namespace Minibar
         public List<int> RefreshRates = new List<int>();
         public List<InputOption> Inputs = new List<InputOption>();
         public int CurrentInput = -1;
+        public string DevicePath;
 
         public DisplayInfo Clone() => new DisplayInfo
         {
@@ -33,7 +34,8 @@ namespace Minibar
             State = State, Brightness = Brightness, Why = Why,
             RefreshRates = RefreshRates != null ? new List<int>(RefreshRates) : new List<int>(),
             Inputs = Inputs != null ? new List<InputOption>(Inputs) : new List<InputOption>(),
-            CurrentInput = CurrentInput
+            CurrentInput = CurrentInput,
+            DevicePath = DevicePath
         };
     }
 
@@ -101,6 +103,54 @@ namespace Minibar
             writes[key] = new WriteStamp { Pct = pct, TimeMs = nowMs };
             var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
             if (d != null && d.State == BrightState.Ok) d.Brightness = pct;
+        }
+
+        public bool IsRecentWriteEcho(string key, int pct, long nowMs, int echoWindowMs = 600)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            if (!writes.TryGetValue(key, out var st)) return false;
+            long age = nowMs - st.TimeMs;
+            return age >= 0 && age < echoWindowMs && Math.Abs(pct - st.Pct) <= 2;
+        }
+
+        public void ApplyExternalBrightness(string key, int pct)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            pct = DisplayMath.Clamp(pct);
+            writes.Remove(key);
+            var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (d == null) return;
+            d.State = BrightState.Ok;
+            d.Why = null;
+            d.Brightness = pct;
+        }
+
+        public bool ProcessExternalWmiBrightness(string instanceName, int pct, long nowMs, bool syncEnabled,
+            out DisplayInfo target, out List<KeyValuePair<string, int>> syncTargets)
+        {
+            target = null;
+            syncTargets = new List<KeyValuePair<string, int>>();
+            pct = DisplayMath.Clamp(pct);
+            target = (!string.IsNullOrEmpty(instanceName)
+                ? displays.Find(d => !string.IsNullOrEmpty(d.DevicePath) && Brightness.Matches(instanceName, d.DevicePath))
+                : null) ?? displays.Find(d => d.Internal);
+            if (target == null) return false;
+            string key = target.Key;
+            if (IsRecentWriteEcho(key, pct, nowMs)) return false;
+            ApplyExternalBrightness(key, pct);
+            target = displays.Find(d => string.Equals(d.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (syncEnabled)
+            {
+                foreach (var d in displays)
+                {
+                    if (d.State == BrightState.Ok && d.Key != null && !string.Equals(d.Key, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        RecordWrite(d.Key, pct, nowMs);
+                        syncTargets.Add(new KeyValuePair<string, int>(d.Key, pct));
+                    }
+                }
+            }
+            return true;
         }
 
         public int MergeBrightnessRead(string key, int pct, string why, long nowMs)
@@ -416,6 +466,7 @@ namespace Minibar
                         d.RefreshRates.Sort((a, b) => b.CompareTo(a));
                     }
                     d.Name = DisplayMath.NameFor(t?.Friendly, d.Internal, n);
+                    d.DevicePath = t?.DevicePath;
                     list.Add(new Found { Info = d, HMonitor = h, DevicePath = t?.DevicePath });
                 }
                 var order = DisplayMath.Order(list.Select(f => f.Info));
@@ -870,6 +921,81 @@ namespace Minibar
         {
             stop = true;
             try { wake.Set(); } catch { }
+        }
+    }
+
+    // Event-driven listener for built-in panel brightness keys / Windows Quick Settings (root\WMI WmiMonitorBrightnessEvent).
+    // Zero polling; runs only when Sync brightness is on or Minibar/tray flyout is open, and never blocks the UI thread.
+    sealed class WmiBrightnessWatcher : IDisposable
+    {
+        readonly Action<Action> post;
+        readonly object gate = new object();
+        ManagementEventWatcher watcher;
+        bool running, disposed;
+
+        public event Action<string, int> BrightnessChanged;
+
+        public WmiBrightnessWatcher(Action<Action> post) { this.post = post; }
+
+        public bool IsRunning { get { lock (gate) return running; } }
+
+        public void Start()
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
+            lock (gate)
+            {
+                if (disposed || running) return;
+                running = true;
+            }
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                ManagementEventWatcher w = null;
+                try
+                {
+                    var q = new WqlEventQuery("SELECT InstanceName, Brightness FROM WmiMonitorBrightnessEvent");
+                    w = new ManagementEventWatcher(new ManagementScope(@"root\wmi"), q);
+                    w.EventArrived += (o, e) =>
+                    {
+                        try
+                        {
+                            string inst = e.NewEvent["InstanceName"] as string;
+                            int pct = DisplayMath.Clamp(Convert.ToInt32(e.NewEvent["Brightness"]));
+                            post(() => BrightnessChanged?.Invoke(inst, pct));
+                        }
+                        catch { }
+                    };
+                    w.Start();
+                    lock (gate)
+                    {
+                        if (disposed || !running) { try { w.Stop(); w.Dispose(); } catch { } return; }
+                        watcher = w;
+                    }
+                }
+                catch
+                {
+                    try { w?.Dispose(); } catch { }
+                    lock (gate) running = false;
+                }
+            });
+        }
+
+        public void Stop()
+        {
+            ManagementEventWatcher w;
+            lock (gate)
+            {
+                running = false;
+                w = watcher;
+                watcher = null;
+            }
+            if (w != null)
+                System.Threading.Tasks.Task.Run(() => { try { w.Stop(); w.Dispose(); } catch { } });
+        }
+
+        public void Dispose()
+        {
+            lock (gate) disposed = true;
+            Stop();
         }
     }
 }

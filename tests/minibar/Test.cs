@@ -429,5 +429,18 @@ static class Test
         Ok(upToDateNotes.Contains("\u2022 Fixed tray click lag") && upToDateNotes.Contains("\u2022 Synced sliders cleanly") && !upToDateNotes.Contains("###"),
             "What's new notes clean cleanly into bullets with zero raw markdown");
         Ok(Updater.CleanNotes(null) == "" && Updater.CleanNotes("   ") == "", "empty What's new body handles null/blank gracefully");
+
+        // 5. DisplayStateStore external WMI brightness event + echo suppression
+        var stStore = new DisplayStateStore();
+        stStore.MergeScanned(new List<DisplayInfo> {
+            new DisplayInfo { Key = "EXT", Name = "Monitor", Internal = false, State = BrightState.Ok, Brightness = 60 },
+            new DisplayInfo { Key = "INT", Name = "Built-in", Internal = true, DevicePath = @"\\?\DISPLAY#BOE0A1B#4&1&0&UID1#{x}", State = BrightState.Ok, Brightness = 60 },
+        }, DateTime.UtcNow);
+        stStore.RecordWrite("INT", 35, 1000);
+        bool echoHandled = stStore.ProcessExternalWmiBrightness(@"DISPLAY\BOE0A1B\4&1&0&UID1_0", 35, 1200, true, out _, out _);
+        Ok(!echoHandled, "ProcessExternalWmiBrightness suppresses Minibar's own echo write within 600ms");
+        bool realKey = stStore.ProcessExternalWmiBrightness(@"DISPLAY\BOE0A1B\4&1&0&UID1_0", 80, 2000, true, out var wmiTgt, out var wmiSync);
+        Ok(realKey && wmiTgt.Key == "INT" && wmiTgt.Brightness == 80 && wmiSync.Count == 1 && wmiSync[0].Key == "EXT" && wmiSync[0].Value == 80,
+            "ProcessExternalWmiBrightness updates built-in and propagates synced target");
     }
 }
