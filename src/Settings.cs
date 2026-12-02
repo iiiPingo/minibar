@@ -20,6 +20,7 @@ namespace Minibar
         public Rectangle Window = Rectangle.Empty;       // negative w/h = maximized
         public bool MinimizeToTray = false;              // tray=1: minimizing hides the window to a tray icon
         public bool BrightnessTray = false;              // brighttray=1: a tray icon with a brightness slider per screen; closing keeps Minibar in the tray
+        public Point? TrayPos;                           // tray_pos=x,y: remembered dragged position for brightness flyout (null = default above taskbar)
         public bool CheckUpdates = true;                // checkupdates=0 turns the GitHub check off
         public bool StartMenu = true;                    // startmenu=0: no Start menu shortcuts (Windows search)
         public DateTime LastCheck = DateTime.MinValue;   // lastcheck= (UTC ticks)
@@ -70,6 +71,11 @@ namespace Minibar
                     }
                     else if (k.Equals("tray", StringComparison.OrdinalIgnoreCase)) s.MinimizeToTray = v == "1";
                     else if (k.Equals("brighttray", StringComparison.OrdinalIgnoreCase)) s.BrightnessTray = v == "1";
+                    else if (k.Equals("tray_pos", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var p = v.Split(',').Select(x => int.TryParse(x.Trim(), out int n) ? n : int.MinValue).ToArray();
+                        if (p.Length == 2 && p.All(n => n != int.MinValue)) s.TrayPos = new Point(p[0], p[1]);
+                    }
                     else if (k.Equals("checkupdates", StringComparison.OrdinalIgnoreCase)) s.CheckUpdates = v != "0";
                     else if (k.Equals("startmenu", StringComparison.OrdinalIgnoreCase)) s.StartMenu = v != "0";
                     else if (k.Equals("lastcheck", StringComparison.OrdinalIgnoreCase)) { if (long.TryParse(v, out long t) && t > 0 && t < DateTime.MaxValue.Ticks) s.LastCheck = new DateTime(t, DateTimeKind.Utc); }
@@ -98,7 +104,7 @@ namespace Minibar
         // after a restore: take over what was read from the restored file
         public void CopyFrom(Settings o)
         {
-            Accent = o.Accent; Theme = o.Theme; MinimizeToTray = o.MinimizeToTray; BrightnessTray = o.BrightnessTray; CheckUpdates = o.CheckUpdates; StartMenu = o.StartMenu;
+            Accent = o.Accent; Theme = o.Theme; MinimizeToTray = o.MinimizeToTray; BrightnessTray = o.BrightnessTray; TrayPos = o.TrayPos; CheckUpdates = o.CheckUpdates; StartMenu = o.StartMenu;
             NightDim = o.NightDim; NightStart = o.NightStart; NightEnd = o.NightEnd; NightFadeMin = o.NightFadeMin;
             NightLevel = o.NightLevel; NightPerScreen = o.NightPerScreen; NightFullscreen = o.NightFullscreen; SyncBrightness = o.SyncBrightness;
             AutoSyncTheme = o.AutoSyncTheme;
@@ -124,6 +130,7 @@ namespace Minibar
                 if (!Window.IsEmpty) sb.AppendLine("window=" + Window.X + "," + Window.Y + "," + Window.Width + "," + Window.Height);
                 sb.AppendLine("tray=" + (MinimizeToTray ? "1" : "0"));
                 sb.AppendLine("brighttray=" + (BrightnessTray ? "1" : "0"));
+                if (TrayPos.HasValue) sb.AppendLine("tray_pos=" + TrayPos.Value.X + "," + TrayPos.Value.Y);
                 sb.AppendLine("checkupdates=" + (CheckUpdates ? "1" : "0"));
                 sb.AppendLine("startmenu=" + (StartMenu ? "1" : "0"));
                 sb.AppendLine("nightdim=" + (NightDim ? "1" : "0"));

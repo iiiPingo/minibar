@@ -375,6 +375,8 @@ namespace Minibar
             {
                 if (dsvc != null) dispGen = dsvc.Refresh(false, false);
             });
+            flyout.CustomPosition = st.TrayPos;
+            flyout.PositionChanged += pos => { st.TrayPos = pos; st.Save(); };
             flyout.UserBrightnessPreview += (d, v) => OnBrightnessPreview(d, v);
             flyout.UserBrightnessChanged += (d, v) => OnUserBrightnessCommit(d, v);
             flyout.DimNowClicked += () => ToggleDimNow();

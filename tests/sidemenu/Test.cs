@@ -736,6 +736,33 @@ static class SideTest
             var rRight = FlyoutPlacement.ComputeBounds(new Point(1888, 950), new Size(340, 200), waRight, mon, gap);
             Ok(rRight.Right <= waRight.Right - gap && rRight.Bottom <= waRight.Bottom - gap,
                 "flyout respects right taskbar workingArea");
+
+            // auto-hide / stale WorkingArea (equals monitor bounds) + visible Shell_TrayWnd rect at bottom
+            var tbBottom = new Rectangle(0, 1032, 1920, 48);
+            var effWa = FlyoutPlacement.SubtractTaskbar(mon, mon, tbBottom);
+            Ok(effWa.Bottom == 1032, "SubtractTaskbar removes bottom taskbar height from stale/auto-hide workingArea");
+            var rTbSmall = FlyoutPlacement.ComputeBounds(new Point(1750, 1056), new Size(340, 94), effWa, mon, gap);
+            var rTbBig = FlyoutPlacement.ComputeBounds(new Point(1750, 1056), new Size(340, 220), effWa, mon, gap);
+            Ok(rTbSmall.Bottom <= tbBottom.Top - gap && rTbBig.Bottom <= tbBottom.Top - gap && rTbBig.Bottom == rTbSmall.Bottom,
+                "default flyout clears real taskbarTop - gap both initially and after height growth");
+
+            // dragged custom position clamping & settings.ini tray_pos round-trip
+            var clampedOff = FlyoutPlacement.ClampPosition(new Point(1800, 980), new Size(340, 200), effWa, gap);
+            Ok(clampedOff.X <= effWa.Right - 340 - gap && clampedOff.Y + 200 <= tbBottom.Top - gap,
+                "dragged position clamps strictly inside workingArea and above taskbar");
+            var clampedNeg = FlyoutPlacement.ClampPosition(new Point(-50, -30), new Size(340, 200), effWa, gap);
+            Ok(clampedNeg.X >= effWa.Left + gap && clampedNeg.Y >= effWa.Top + gap,
+                "dragged position clamps away from negative/top-left offscreen coordinates");
+
+            var savedPos = new Point(1200, 640);
+            st.TrayPos = savedPos;
+            st.Save();
+            var reloaded = Settings.Load();
+            Ok(reloaded.TrayPos == savedPos, "tray_pos=x,y round-trips through settings.ini");
+            st.TrayPos = null;
+            st.Save();
+            var cleared = Settings.Load();
+            Ok(!cleared.TrayPos.HasValue, "clearing tray_pos resets back to default positioning");
         }
 
         // the flyout's compact list

@@ -128,22 +128,65 @@ namespace Minibar
 
     static class FlyoutPlacement
     {
+        // Tightens workingArea against a taskbar rectangle on monitorBounds (covers auto-hide and stale WorkingArea).
+        public static Rectangle SubtractTaskbar(Rectangle workingArea, Rectangle monitorBounds, Rectangle tb)
+        {
+            if (tb.Width <= 0 || tb.Height <= 0 || !monitorBounds.IntersectsWith(tb)) return workingArea;
+            var clipped = Rectangle.Intersect(monitorBounds, tb);
+            if (clipped.Width <= 0 || clipped.Height <= 0) return workingArea;
+
+            if (clipped.Width >= monitorBounds.Width / 2 && clipped.Height >= 20 && clipped.Height <= monitorBounds.Height / 2)
+            {
+                if (clipped.Top >= monitorBounds.Top + monitorBounds.Height / 2)
+                {
+                    int b = Math.Min(workingArea.Bottom, clipped.Top);
+                    if (b > workingArea.Top) workingArea = Rectangle.FromLTRB(workingArea.Left, workingArea.Top, workingArea.Right, b);
+                }
+                else if (clipped.Bottom <= monitorBounds.Top + monitorBounds.Height / 2)
+                {
+                    int t = Math.Max(workingArea.Top, clipped.Bottom);
+                    if (t < workingArea.Bottom) workingArea = Rectangle.FromLTRB(workingArea.Left, t, workingArea.Right, workingArea.Bottom);
+                }
+            }
+            else if (clipped.Height >= monitorBounds.Height / 2 && clipped.Width >= 20 && clipped.Width <= monitorBounds.Width / 2)
+            {
+                if (clipped.Right <= monitorBounds.Left + monitorBounds.Width / 2)
+                {
+                    int l = Math.Max(workingArea.Left, clipped.Right);
+                    if (l < workingArea.Right) workingArea = Rectangle.FromLTRB(l, workingArea.Top, workingArea.Right, workingArea.Bottom);
+                }
+                else if (clipped.Left >= monitorBounds.Left + monitorBounds.Width / 2)
+                {
+                    int r = Math.Min(workingArea.Right, clipped.Left);
+                    if (r > workingArea.Left) workingArea = Rectangle.FromLTRB(workingArea.Left, workingArea.Top, r, workingArea.Bottom);
+                }
+            }
+            return workingArea;
+        }
+
+        public static Point ClampPosition(Point pos, Size size, Rectangle workingArea, int gap)
+        {
+            int minX = workingArea.Left + gap;
+            int maxX = workingArea.Right - size.Width - gap;
+            int x = maxX < minX
+                ? workingArea.Left + Math.Max(0, (workingArea.Width - size.Width) / 2)
+                : Math.Max(minX, Math.Min(pos.X, maxX));
+
+            int minY = workingArea.Top + gap;
+            int maxY = workingArea.Bottom - size.Height - gap;
+            int y = maxY < minY
+                ? Math.Max(workingArea.Top, workingArea.Bottom - size.Height)
+                : Math.Max(minY, Math.Min(pos.Y, maxY));
+
+            return new Point(x, y);
+        }
+
         // Anchors strictly inside workingArea with `gap` margin; top taskbar opens below it, otherwise above bottom taskbar.
         public static Rectangle ComputeBounds(Point anchor, Size size, Rectangle workingArea, Rectangle monitorBounds, int gap)
         {
             int x = anchor.X - size.Width / 2;
-            int minX = workingArea.Left + gap;
-            int maxX = workingArea.Right - size.Width - gap;
-            if (maxX < minX) x = workingArea.Left + Math.Max(0, (workingArea.Width - size.Width) / 2);
-            else x = Math.Max(minX, Math.Min(x, maxX));
-
-            int minY = workingArea.Top + gap;
-            int maxY = workingArea.Bottom - size.Height - gap;
-            int y = workingArea.Top > monitorBounds.Top ? minY : maxY;
-            if (maxY < minY) y = Math.Max(workingArea.Top, workingArea.Bottom - size.Height);
-            else y = Math.Max(minY, Math.Min(y, maxY));
-
-            return new Rectangle(x, y, size.Width, size.Height);
+            int y = workingArea.Top > monitorBounds.Top ? workingArea.Top + gap : workingArea.Bottom - size.Height - gap;
+            return new Rectangle(ClampPosition(new Point(x, y), size, workingArea, gap), size);
         }
     }
 
@@ -163,10 +206,15 @@ namespace Minibar
         DisplayService fallbackSvc;
         int fallbackGen;
         Point anchor;
+        Rectangle lastBounds;
+        bool dragging, dragMoved;
+        Point dragStartCursor, dragStartLocation;
+        public Point? CustomPosition;
         public int ClosedAt = int.MinValue / 2;   // Environment.TickCount when it last closed (a tray click that closed it mustn't reopen it)
         public event Action<DisplayInfo, int> UserBrightnessPreview;
         public event Action<DisplayInfo, int> UserBrightnessChanged;
         public event Action DimNowClicked;
+        public event Action<Point?> PositionChanged;
 
         int S(float v) => (int)Math.Round(v * s);
         int Pad => S(12);
@@ -196,6 +244,7 @@ namespace Minibar
             list = new DisplayList(s) { Compact = true, Location = new Point(Pad, Pad + HeadH) };
             list.PreviewChanged += (d, v) => UserBrightnessPreview?.Invoke(d, v);
             list.Changed += (d, v) => { fallbackSvc?.Set(d.Key, v); UserBrightnessChanged?.Invoke(d, v); };
+            list.EmptyMouseDown += e => { if (e.Button == MouseButtons.Left) StartDrag(); };
             Controls.Add(list);
             fade.Tick += (o, e) => { double n = Opacity + 0.2; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
             debounce.Tick += (o, e) =>
@@ -256,6 +305,7 @@ namespace Minibar
         public void Open(Point at, bool dimNowActive = false)
         {
             anchor = at;
+            StartPosition = FormStartPosition.Manual;
             ApplyLook();
             SetDimNowState(dimNowActive);
             if (store != null)
@@ -280,6 +330,7 @@ namespace Minibar
             Relayout();
             Opacity = 0;
             Show();
+            if (Bounds != lastBounds) Bounds = lastBounds;
             ApplyLook();
             Activate();
             try { Native.SetForegroundWindow(Handle); } catch { }
@@ -291,7 +342,7 @@ namespace Minibar
         {
             if (store == null || IsDisposed) return;
             list.SetDisplays(store.Snapshot());
-            if (Visible) Relayout();
+            if (Visible || IsHandleCreated) Relayout();
         }
 
         public void SyncBrightness(string key, int pct, string why)
@@ -307,6 +358,8 @@ namespace Minibar
 
         public void CloseFlyout()
         {
+            dragging = false;
+            dragMoved = false;
             if (!Visible) return;
             fade.Stop();
             debounce.Stop();
@@ -320,20 +373,123 @@ namespace Minibar
             }
         }
 
+        void EffectiveWorkArea(Point pt, out Rectangle wa, out Rectangle sb, bool isTrayClick)
+        {
+            if (!Native.MonitorWorkArea(pt, out wa, out sb))
+            {
+                var scr = Screen.FromPoint(pt);
+                wa = scr.WorkingArea;
+                sb = scr.Bounds;
+            }
+            foreach (var tb in Native.TaskbarRects())
+                wa = FlyoutPlacement.SubtractTaskbar(wa, sb, tb);
+            // Auto-hide taskbar fallback: clicking the tray in the bottom/top taskbar band still reserves taskbar height
+            if (isTrayClick)
+            {
+                if (wa.Bottom == sb.Bottom && pt.Y >= sb.Bottom - S(64))
+                    wa = Rectangle.FromLTRB(wa.Left, wa.Top, wa.Right, Math.Max(wa.Top + S(120), sb.Bottom - S(48)));
+                else if (wa.Top == sb.Top && pt.Y <= sb.Top + S(64))
+                    wa = Rectangle.FromLTRB(wa.Left, Math.Min(wa.Bottom - S(120), sb.Top + S(48)), wa.Right, wa.Bottom);
+            }
+        }
+
+        static bool IsValidCustomPoint(Point pt, Size size) =>
+            Native.HasMonitorAt(pt) || Native.HasMonitorAt(new Point(pt.X + size.Width / 2, pt.Y + size.Height / 2));
+
         void Relayout()
         {
             int n = list.Displays.Count;
             list.Size = new Size(S(340) - 2 * Pad, list.HeightFor(n));
             var size = new Size(S(340), Pad + HeadH + list.Height + S(4));
-            if (!Native.MonitorWorkArea(anchor, out var wa, out var sb))
+            if (CustomPosition.HasValue && IsValidCustomPoint(CustomPosition.Value, size))
             {
-                var scr = Screen.FromPoint(anchor);
-                wa = scr.WorkingArea;
-                sb = scr.Bounds;
+                var center = new Point(CustomPosition.Value.X + size.Width / 2, CustomPosition.Value.Y + size.Height / 2);
+                EffectiveWorkArea(center, out var wa, out _, isTrayClick: false);
+                lastBounds = new Rectangle(FlyoutPlacement.ClampPosition(CustomPosition.Value, size, wa, Pad), size);
             }
-            Bounds = FlyoutPlacement.ComputeBounds(anchor, size, wa, sb, Pad);
+            else
+            {
+                EffectiveWorkArea(anchor, out var wa, out var sb, isTrayClick: true);
+                lastBounds = FlyoutPlacement.ComputeBounds(anchor, size, wa, sb, Pad);
+            }
+            Bounds = lastBounds;
             PositionHeader();
             Invalidate();
+        }
+
+        void StartDrag()
+        {
+            dragging = true;
+            dragMoved = false;
+            dragStartCursor = Cursor.Position;
+            dragStartLocation = Location;
+            Capture = true;
+        }
+
+        public void ResetPosition()
+        {
+            dragging = false;
+            dragMoved = false;
+            if (Capture) Capture = false;
+            CustomPosition = null;
+            PositionChanged?.Invoke(null);
+            Relayout();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (e.Clicks >= 2 && e.Y <= Pad + HeadH) { ResetPosition(); return; }
+            StartDrag();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!dragging) return;
+            var cur = Cursor.Position;
+            int dx = cur.X - dragStartCursor.X, dy = cur.Y - dragStartCursor.Y;
+            if (!dragMoved && Math.Abs(dx) < 3 && Math.Abs(dy) < 3) return;
+            dragMoved = true;
+            var candidate = new Point(dragStartLocation.X + dx, dragStartLocation.Y + dy);
+            var center = new Point(candidate.X + Width / 2, candidate.Y + Height / 2);
+            EffectiveWorkArea(center, out var wa, out _, isTrayClick: false);
+            var clamped = FlyoutPlacement.ClampPosition(candidate, Size, wa, Pad);
+            lastBounds = new Rectangle(clamped, Size);
+            Location = clamped;
+        }
+
+        void EndDrag()
+        {
+            if (!dragging) return;
+            dragging = false;
+            if (Capture) Capture = false;
+            if (dragMoved)
+            {
+                CustomPosition = Location;
+                PositionChanged?.Invoke(CustomPosition);
+            }
+            dragMoved = false;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left) EndDrag();
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (dragging && !Capture) EndDrag();
+        }
+
+        protected override void OnDoubleClick(EventArgs e)
+        {
+            base.OnDoubleClick(e);
+            var p = PointToClient(Cursor.Position);
+            if (p.Y >= 0 && p.Y <= Pad + HeadH) ResetPosition();
         }
 
         protected override void OnPaint(PaintEventArgs e)

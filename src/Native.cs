@@ -294,6 +294,54 @@ namespace Minibar
         }
         [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+        [StructLayout(LayoutKind.Sequential)]
+        struct APPBARDATA
+        {
+            public int cbSize;
+            public IntPtr hWnd;
+            public uint uCallbackMessage;
+            public uint uEdge;
+            public RECT rc;
+            public IntPtr lParam;
+        }
+        [DllImport("shell32.dll")] static extern uint SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
+
+        public static bool HasMonitorAt(Point pt)
+        {
+            try { return MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, 0 /* MONITOR_DEFAULTTONULL */) != IntPtr.Zero; }
+            catch { return true; }
+        }
+
+        public static List<Rectangle> TaskbarRects()
+        {
+            var rects = new List<Rectangle>();
+            try
+            {
+                var h = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+                if (h != IntPtr.Zero && IsWindowVisible(h) && GetWindowRect(h, out var r))
+                    rects.Add(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+
+                IntPtr h2 = IntPtr.Zero;
+                for (int guard = 0; guard < 32; guard++)
+                {
+                    h2 = FindWindowEx(IntPtr.Zero, h2, "Shell_SecondaryTrayWnd", null);
+                    if (h2 == IntPtr.Zero) break;
+                    if (IsWindowVisible(h2) && GetWindowRect(h2, out var r2))
+                        rects.Add(Rectangle.FromLTRB(r2.Left, r2.Top, r2.Right, r2.Bottom));
+                }
+
+                var abd = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)) };
+                if (SHAppBarMessage(5 /* ABM_GETTASKBARPOS */, ref abd) != 0)
+                {
+                    var rc = Rectangle.FromLTRB(abd.rc.Left, abd.rc.Top, abd.rc.Right, abd.rc.Bottom);
+                    if (rc.Width > 0 && rc.Height > 0) rects.Add(rc);
+                }
+            }
+            catch { }
+            return rects;
+        }
 
         public static bool MonitorWorkArea(Point pt, out Rectangle workingArea, out Rectangle monitorBounds)
         {

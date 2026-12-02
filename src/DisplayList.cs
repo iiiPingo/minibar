@@ -17,6 +17,7 @@ namespace Minibar
         public bool Compact;                               // the tray flyout: name, slider and percentage only
         public event Action<DisplayInfo, int> Changed;     // brightness to apply (already rate-limited)
         public event Action<DisplayInfo, int> PreviewChanged; // immediate UI sync while dragging
+        public event Action<MouseEventArgs> EmptyMouseDown;   // non-interactive background click (for dragging tray flyout)
         public event Action<DisplayInfo, int> RateSelected;
         public event Action<DisplayInfo, int> InputSelected;
         public event Action<DisplayInfo> ExtrasOpened;                // the drawer opened without values: read them
@@ -690,7 +691,7 @@ namespace Minibar
                 return;
             }
             var d = SliderAt(e.Location);
-            if (d == null) return;
+            if (d == null) { EmptyMouseDown?.Invoke(e); return; }
             drag = focus = d;
             Capture = true;
             SetPct(d, PctAt(d, e.X));
