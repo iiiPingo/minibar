@@ -26,6 +26,7 @@ static class SideTest
     {
         MainWindow.LiveBrightnessSources = false;      // never read the real built-in panel into fake displays
         DisplayService.NoHardwareWritesForTest = true; // never change a real screen
+        DisplayService.NoHardwareScansForTest = true;  // nor let a real scan replace fake displays mid-test
         home = Path.Combine(Path.GetTempPath(), "mbside-" + Guid.NewGuid().ToString("N").Substring(0, 6));
         Environment.SetEnvironmentVariable("MINIBAR_DATA", Path.Combine(home, "data"));
         Directory.CreateDirectory(Settings.Dir);
@@ -96,7 +97,45 @@ static class SideTest
         Ok(Math.Abs(wHalf.Progress - 0.5) < 0.01 && wWrap.Active && Math.Abs(wWrap.Progress - 1.0) < 0.001, "schedule: overnight wrap-around & 30 min fade interpolation");
         Ok(!wEnd.Active && wInstant.Active && wInstant.Progress == 1.0, "schedule: ends at 07:00, Instant fade jumps to 1.0");
         Ok(wStart.CycleId == wWrap.CycleId, "same overnight cycle keeps identical CycleId across midnight");
-        Ok(DimSchedule.TargetForDisplay(80, 20, 0.5) == 50 && DimSchedule.TargetForDisplay(10, 20, 1.0) == 10, "fade interpolates down and never brightens a dimmer screen");
+        Ok(DimSchedule.TargetForDisplay(80, 20, 0.5) == 50 && DimSchedule.TargetForDisplay(80, 20, 1.0) == 20, "fade interpolates down to the night level");
+        Ok(DimSchedule.TargetForDisplay(30, 93, 1.0) == 93 && DimSchedule.TargetForDisplay(92, 93, 1.0) == 93 && DimSchedule.TargetForDisplay(10, 20, 0.5) == 15,
+            "night level above the cycle-start level is reached too (no 30% / 92% cap)");
+
+        // Instant inside the window: every screen goes to the exact shared Night brightness, up or down; a stale per-screen
+        // value is ignored while Set per screen is off
+        {
+            var ids = new List<DisplayInfo>
+            {
+                new DisplayInfo { Key = "BI", Name = "Built-in", Internal = true, State = BrightState.Ok, Brightness = 30 },
+                new DisplayInfo { Key = "OD", Name = "Odyssey", State = BrightState.Ok, Brightness = 92 },
+            };
+            var ist = new Settings { NightDim = true, NightStart = "20:00", NightEnd = "07:00", NightFadeMin = 0, NightLevel = 93, NightPerScreen = false };
+            ist.NightLevels["BI"] = 30;   // left over from Set per screen
+            Ok(DimSchedule.NightTargetFor(ist, "BI") == 93, "Set per screen off: the shared Night brightness wins over an old per-screen 30%");
+            var isess = new NightSession();
+            var ia = isess.EvaluateSchedule(new DateTime(2026, 12, 2, 23, 0, 0), ist, false, ids);
+            Ok(ia.Writes.Any(w => w.Key == "BI" && w.Value == 93) && ia.Writes.Any(w => w.Key == "OD" && w.Value == 93),
+                "Instant inside the window raises Built-in 30% -> 93% and Odyssey 92% -> 93%");
+            foreach (var w in ia.Writes) ids.First(x => x.Key == w.Key).Brightness = w.Value;
+            ist.NightLevel = 40;
+            var ib = isess.EvaluateSchedule(new DateTime(2026, 12, 2, 23, 0, 30), ist, false, ids);
+            Ok(ib.Writes.Count == 2 && ib.Writes.All(w => w.Value == 40), "lowering Night brightness mid-cycle moves every screen to the new level");
+            foreach (var w in ib.Writes) ids.First(x => x.Key == w.Key).Brightness = w.Value;
+            Ok(isess.EvaluateSchedule(new DateTime(2026, 12, 2, 23, 1, 0), ist, false, ids, forceWrite: true).Writes.Count == 2,
+                "forceWrite (slider release) sends the final value even when the screens already show it");
+            // a 30 min fade that he changes mid-fade: SkipFade goes straight to the exact level
+            var fst = new Settings { NightDim = true, NightStart = "20:00", NightEnd = "07:00", NightFadeMin = 30, NightLevel = 20 };
+            var fds = new List<DisplayInfo> { new DisplayInfo { Key = "OD", State = BrightState.Ok, Brightness = 80 } };
+            var fsess = new NightSession();
+            Ok(fsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 0), fst, false, fds).Writes.Single().Value == 50, "a cycle that starts by itself still fades (50% at 15 of 30 min)");
+            fsess.SkipFade();
+            Ok(fsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 10), fst, false, fds).Writes.Single().Value == 20, "a change he makes during the fade applies the exact night level at once");
+            var nsess = new NightSession();
+            nsess.SkipFade();   // turned on in the daytime
+            nsess.EvaluateSchedule(new DateTime(2026, 12, 2, 12, 0, 0), fst, false, fds);
+            fds[0].Brightness = 80;
+            Ok(nsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 0), fst, false, fds).Writes.Single().Value == 50, "turned on outside the window: the next cycle fades normally");
+        }
 
         // 3. NightSession: manual override pause, resume, next-cycle reset, fullscreen pause & catch-up
         var ds = new List<DisplayInfo>
@@ -413,7 +452,8 @@ static class SideTest
             var fp = w.UseFakePollerForTest(() => Tuple.Create(@"DISPLAY\AUO7DB2\5&226d7c69&1&UID803073_0", panel));
             int Ext() => w.DisplaysForTest.Displays.First(d => d.Key == extKey).Brightness;
             int Int() => w.DisplaysForTest.Displays.First(d => d.Key == inKey).Brightness;
-            void Poll() { fp.ReadOnce(); Application.DoEvents(); }
+            void Settle() { for (int k = 0; k < 4; k++) { System.Threading.Thread.Sleep(15); Application.DoEvents(); } }   // let WriteDone come back
+            void Poll() { Settle(); fp.ReadOnce(); Application.DoEvents(); }
             Poll();
             Ok(Int() == 35 && Ext() == 62, "poll reading the level Minibar already knows changes nothing");
             // Minibar's own fast writes (a drag): the echo of an earlier step must not snap the screens back
@@ -435,6 +475,37 @@ static class SideTest
             w.ToggleSyncForTest(false);
             panel = 30; Poll();
             Ok(Int() == 30 && Ext() == 85, "with Sync off the outside change updates only the built-in display");
+
+            // 8. Night schedule, Instant, inside the window, Sync off: dragging Night brightness up moves every screen to
+            //    the exact level (Built-in past 30%), the release commits it, and the scheduled writes never count as his
+            var nst8 = w.SettingsForTest;
+            var now8 = DateTime.Now;
+            nst8.NightStart = DimSchedule.FormatTime(now8.Hour * 60 + now8.Minute - 60);
+            nst8.NightEnd = DimSchedule.FormatTime(now8.Hour * 60 + now8.Minute + 120);
+            nst8.NightFadeMin = 0; nst8.NightPerScreen = false; nst8.NightLevel = 30; nst8.NightFullscreen = false;
+            nst8.NightLevels[inKey] = 30;   // stale per-screen value
+            var d8 = FakeDisplays().Where(d => d.State != BrightState.Reading).ToList(); d8[0].Brightness = 92; d8[1].Brightness = 30;
+            w.SetDisplaysForTest(d8);
+            panel = 30; Settle(); fp.ReadOnce(); Settle();
+            w.ToggleNightScheduleForTest(true); Settle();
+            Ok(Int() == 30 && Ext() == 30 && !w.NightForTest.IsManualPaused, "turning Night schedule on inside the window applies Instant right away (" + Int() + "/" + Ext() + ")");
+            var card = w.NightCardForTest;
+            card.DragSliderForTest("", 55, false);
+            Ok(Int() == 55 && Ext() == 55, "first drag step is written at once (" + Int() + "/" + Ext() + ")");
+            card.DragSliderForTest("", 70, false);   // inside the 100 ms rate limit: held for the trailing edge
+            card.DragSliderForTest("", 93, true);    // release: final exact value right away
+            Ok(Int() == 93 && Ext() == 93 && fly.ListForTest.Displays.First(d => d.Key == inKey).Brightness == 93
+                && fly.ListForTest.Displays.First(d => d.Key == extKey).Brightness == 93,
+                "release commits 93% to Built-in (past the old 30% cap) and Odyssey, Displays + tray, Sync off (" + Int() + "/" + Ext() + ")");
+            Ok(Settings.Load().NightLevel == 93, "Night brightness is saved on release");
+            // the panel reporting the level the schedule just wrote is not a manual change
+            panel = 93; Poll();
+            Ok(Int() == 93 && !w.NightForTest.IsManualPaused, "scheduled writes are echo-suppressed: the brightness watcher doesn't pause the schedule");
+            // a real outside change during the night does pause it
+            System.Threading.Thread.Sleep(DisplayStateStore.EchoWindowMs + 50);
+            panel = 60; Poll();
+            Ok(Int() == 60 && w.NightForTest.IsManualPaused, "a real outside change still pauses the Night schedule for this cycle");
+            w.ToggleNightScheduleForTest(false);
             fp.Dispose();
         }
         finally { w.Dispose(); SideMenu.RunningHook = null; SideMenu.RefillPathHook = null; }

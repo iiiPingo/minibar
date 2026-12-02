@@ -363,6 +363,13 @@ namespace Minibar
     class NightScheduleCard : MbControl
     {
         public event Action SettingsChanged;
+        public bool IsDragging => dragSlider != null;   // a Night brightness slider is being dragged (rate-limit, don't save yet)
+        public void DragSliderForTest(string key, int pct, bool release)
+        {
+            dragSlider = release ? null : key;
+            if (key == "") st.NightLevel = DisplayMath.Clamp(pct); else st.NightLevels[key] = DisplayMath.Clamp(pct);
+            SettingsChanged?.Invoke();
+        }
         public event Action ResumeClicked;
         public event Action LayoutChanged;
 
@@ -736,7 +743,8 @@ namespace Minibar
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (dragSlider != null) { SetSliderPct(dragSlider, e.X); dragSlider = null; Capture = false; Invalidate(); }
+            // drag over first, then the last value: SettingsChanged sees IsDragging = false and commits it exactly
+            if (dragSlider != null) { var k = dragSlider; dragSlider = null; Capture = false; SetSliderPct(k, e.X); }
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)

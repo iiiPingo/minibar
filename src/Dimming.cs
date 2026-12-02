@@ -106,12 +106,13 @@ namespace Minibar
             return new CycleWindow { Active = active, CycleId = cycleStart, Progress = progress };
         }
 
-        // Interpolates from dayPct down to nightPct according to progress (0..1). Never brightens a screen that's already dimmer.
+        // Interpolates from dayPct (the level when the cycle began) to nightPct by progress (0..1), up or down: at 1 every
+        // screen is exactly at its night level. (It used to return dayPct whenever dayPct <= nightPct, so a screen that
+        // started the cycle at 30% stayed at 30% even with Night brightness at 93%.)
         public static int TargetForDisplay(int dayPct, int nightPct, double progress)
         {
             dayPct = DisplayMath.Clamp(dayPct);
             nightPct = DisplayMath.Clamp(nightPct);
-            if (dayPct <= nightPct) return dayPct;
             double p = Math.Max(0.0, Math.Min(1.0, progress));
             return DisplayMath.Clamp((int)Math.Round(dayPct + (nightPct - dayPct) * p));
         }
@@ -156,6 +157,8 @@ namespace Minibar
 
         DateTime? activeCycleId;
         DateTime? manualPausedCycleId;
+        DateTime? skipFadeCycleId;   // he changed the schedule during this cycle: go straight to the night level
+        bool skipFadeRequested;
         bool fullscreenPaused;
         bool catchUpPending;
 
@@ -169,9 +172,16 @@ namespace Minibar
             lastSent.Clear();
             activeCycleId = null;
             manualPausedCycleId = null;
+            skipFadeCycleId = null;
+            skipFadeRequested = false;
             fullscreenPaused = false;
             catchUpPending = false;
         }
+
+        // He turned the schedule on, picked a fade, moved a time or the Night brightness slider: if the current time is in
+        // the window, the next evaluation applies the exact night level now instead of fading (the fade is only for a
+        // cycle that starts by itself).
+        public void SkipFade() { skipFadeRequested = true; }
 
         public List<KeyValuePair<string, int>> ToggleDimNow(IReadOnlyList<DisplayInfo> displays, Settings st)
         {
@@ -229,7 +239,9 @@ namespace Minibar
             lastSent.Clear();
         }
 
-        public ScheduleAction EvaluateSchedule(DateTime nowLocal, Settings st, bool isFullscreen, IReadOnlyList<DisplayInfo> displays)
+        // forceWrite: send every target even if the screen already shows it (the final value of a slider drag, so no screen is
+        // left behind by a write that was replaced or lost).
+        public ScheduleAction EvaluateSchedule(DateTime nowLocal, Settings st, bool isFullscreen, IReadOnlyList<DisplayInfo> displays, bool forceWrite = false)
         {
             var act = new ScheduleAction();
             if (st == null || !st.NightDim)
@@ -259,6 +271,8 @@ namespace Minibar
                 lastSent.Clear();
                 activeCycleId = null;
                 manualPausedCycleId = null;
+                skipFadeCycleId = null;
+                skipFadeRequested = false;   // turned on outside the window: the next cycle fades normally
                 fullscreenPaused = false;
                 catchUpPending = false;
                 return act;
@@ -275,7 +289,11 @@ namespace Minibar
                 catchUpPending = false;
                 if (manualPausedCycleId != null && manualPausedCycleId != w.CycleId)
                     manualPausedCycleId = null;
+                if (skipFadeCycleId != null && skipFadeCycleId != w.CycleId)
+                    skipFadeCycleId = null;
             }
+            if (skipFadeRequested) { skipFadeCycleId = w.CycleId; skipFadeRequested = false; }
+            double progress = skipFadeCycleId == w.CycleId ? 1.0 : w.Progress;
 
             if (DimNowActive)
             {
@@ -311,7 +329,7 @@ namespace Minibar
                     scheduleSaved[d.Key] = d.Brightness;
 
                 int nightTarget = DimSchedule.NightTargetFor(st, d.Key);
-                int desired = DimSchedule.TargetForDisplay(scheduleSaved[d.Key], nightTarget, w.Progress);
+                int desired = DimSchedule.TargetForDisplay(scheduleSaved[d.Key], nightTarget, progress);
                 int writeVal = desired;
 
                 if (catchUpPending)
@@ -326,9 +344,9 @@ namespace Minibar
                     }
                 }
 
-                if (!lastSent.TryGetValue(d.Key, out int prevSent) || prevSent != writeVal)
+                if (forceWrite || !lastSent.TryGetValue(d.Key, out int prevSent) || prevSent != writeVal)
                 {
-                    if (d.Brightness != writeVal)
+                    if (forceWrite || d.Brightness != writeVal)
                         act.Writes.Add(new KeyValuePair<string, int>(d.Key, writeVal));
                     lastSent[d.Key] = writeVal;
                 }

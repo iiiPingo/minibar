@@ -106,16 +106,40 @@ namespace Minibar
             h.Add(new WriteStamp { Pct = pct, TimeMs = nowMs });
             h.RemoveAll(x => nowMs - x.TimeMs > EchoWindowMs || x.TimeMs > nowMs);
             if (h.Count > 32) h.RemoveRange(0, h.Count - 32);
+            inFlight[key] = new WriteStamp { Pct = pct, TimeMs = nowMs };
             var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
             if (d != null && d.State == BrightState.Ok) d.Brightness = pct;
         }
 
         public const int EchoWindowMs = 600;
+        // a write Minibar asked for that DisplayService hasn't sent yet (slow DDC/CI ahead of it in the queue): until it lands,
+        // a reading of the panel is the old level, not him changing it. Expires so a lost write can't block outside changes.
+        public const int InFlightMaxMs = 3000;
         readonly Dictionary<string, List<WriteStamp>> recent = new Dictionary<string, List<WriteStamp>>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, WriteStamp> inFlight = new Dictionary<string, WriteStamp>(StringComparer.OrdinalIgnoreCase);
+
+        // DisplayService finished a write (sent, skipped or failed): the echo window for that value starts now
+        public void MarkApplied(string key, int pct, long nowMs)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            pct = DisplayMath.Clamp(pct);
+            if (!recent.TryGetValue(key, out var h)) recent[key] = h = new List<WriteStamp>();
+            h.Add(new WriteStamp { Pct = pct, TimeMs = nowMs });
+            h.RemoveAll(x => nowMs - x.TimeMs > EchoWindowMs || x.TimeMs > nowMs);
+            if (inFlight.TryGetValue(key, out var f) && f.Pct == pct) inFlight.Remove(key);
+        }
+
+        public bool HasWriteInFlight(string key, long nowMs)
+        {
+            if (string.IsNullOrEmpty(key) || !inFlight.TryGetValue(key, out var f)) return false;
+            long age = nowMs - f.TimeMs;
+            return age >= 0 && age < InFlightMaxMs;
+        }
 
         public bool IsRecentWriteEcho(string key, int pct, long nowMs, int echoWindowMs = EchoWindowMs)
         {
             if (string.IsNullOrEmpty(key)) return false;
+            if (HasWriteInFlight(key, nowMs)) return true;
             bool Near(WriteStamp st) { long age = nowMs - st.TimeMs; return age >= 0 && age < echoWindowMs && Math.Abs(pct - st.Pct) <= 2; }
             if (writes.TryGetValue(key, out var last) && Near(last)) return true;
             return recent.TryGetValue(key, out var h) && h.Any(Near);
@@ -127,6 +151,7 @@ namespace Minibar
             pct = DisplayMath.Clamp(pct);
             writes.Remove(key);
             recent.Remove(key);
+            inFlight.Remove(key);
             var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
             if (d == null) return;
             d.State = BrightState.Ok;
@@ -196,6 +221,7 @@ namespace Minibar
         {
             if (string.IsNullOrEmpty(key)) return;
             writes.Remove(key);
+            inFlight.Remove(key);
             var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
             if (d != null) { d.State = BrightState.Unavailable; d.Why = d.Internal ? "WMI" : "DDC/CI"; }
         }
@@ -727,6 +753,7 @@ namespace Minibar
 
 #pragma warning disable CS0649
         public static bool NoHardwareWritesForTest;   // test suites: never change a real screen's brightness
+        public static bool NoHardwareScansForTest;    // test suites: a window's real scan must never replace the fake displays
         public Func<bool, List<DisplayNative.Found>> ScanHookForTest;
         public Func<string, int> BrightnessReadHookForTest;
         public Func<IntPtr, List<InputOption>> CapsReadHookForTest;
@@ -736,6 +763,7 @@ namespace Minibar
         public event Action<int, string, int, string> BrightnessRead;   // gen, key, percent or -1, why when -1
         public event Action<int, string, List<InputOption>, int> InputsRead;   // gen, key, inputs, currentCode
         public event Action<string> WriteFailed;                        // key
+        public event Action<string, int> WriteDone;                     // key, percent: a write was sent, skipped or failed
         public event Action<string, int, bool> InputWritten;            // key, code, ok
 
         public DisplayService(Action<Action> post) { this.post = post; }
@@ -818,6 +846,7 @@ namespace Minibar
         void RunScan(int g, bool includeRatesAndInputs, bool forceCaps)
         {
             List<DisplayNative.Found> found;
+            if (NoHardwareScansForTest && ScanHookForTest == null) return;
             try { found = ScanHookForTest != null ? ScanHookForTest(includeRatesAndInputs) : DisplayNative.Scan(includeRatesAndInputs); }
             catch (Exception ex) { Log.Crash(ex); found = new List<DisplayNative.Found>(); }
             var old = new Dictionary<string, Slot>(slots);
@@ -911,12 +940,16 @@ namespace Minibar
 
         void Write(string key, int pct)
         {
-            if (NoHardwareWritesForTest) return;
-            if (!slots.TryGetValue(key, out var s) || s.Dead || s.Method < 0) return;
-            bool ok;
-            try { ok = s.Method == 0 ? Brightness.WmiWrite(s.WmiInstance, pct) : Brightness.DdcWrite(s.HMon, s.Method, pct); }
-            catch (Exception ex) { Log.Crash(ex); ok = false; }
-            if (!ok) post(() => WriteFailed?.Invoke(key));
+            try
+            {
+                if (NoHardwareWritesForTest) return;
+                if (!slots.TryGetValue(key, out var s) || s.Dead || s.Method < 0) return;
+                bool ok;
+                try { ok = s.Method == 0 ? Brightness.WmiWrite(s.WmiInstance, pct) : Brightness.DdcWrite(s.HMon, s.Method, pct); }
+                catch (Exception ex) { Log.Crash(ex); ok = false; }
+                if (!ok) post(() => WriteFailed?.Invoke(key));
+            }
+            finally { post(() => WriteDone?.Invoke(key, pct)); }   // the echo window starts when the screen really changed
         }
 
         void WriteInput(string key, int code)

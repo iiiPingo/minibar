@@ -288,6 +288,7 @@ namespace Minibar
             dispDebounce?.Stop();
             nightTimer?.Stop(); nightTimer?.Dispose();
             dimStepTimer?.Stop(); dimStepTimer?.Dispose();
+            nightDragTimer?.Stop(); nightDragTimer?.Dispose();
             wmiWatcher?.Dispose(); wmiWatcher = null;
             ipoll?.Dispose(); ipoll = null;
             if (powerNotify != IntPtr.Zero) { try { UnregisterPowerSettingNotification(powerNotify); } catch { } powerNotify = IntPtr.Zero; }
@@ -507,7 +508,7 @@ namespace Minibar
             {
                 st.NightDim = nightToggle.On;
                 st.Save();
-                if (st.NightDim) StartNightSchedule(); else StopNightSchedule();
+                if (st.NightDim) { nightSession.SkipFade(); StartNightSchedule(); } else StopNightSchedule();
                 RelayoutDisplays();
             };
             p.Controls.Add(nightToggle);
@@ -524,10 +525,13 @@ namespace Minibar
 
             nightCard = new NightScheduleCard(st, s) { Location = new Point(0, S(132)), Width = p.Width, Visible = st.NightDim, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             nightCard.UpdateHeight();
-            nightCard.SettingsChanged += () =>
+            nightCard.SettingsChanged += () => OnNightSettingsChanged(nightCard.IsDragging);
+            nightDragTimer = new Timer { Interval = NightDragMs };
+            nightDragTimer.Tick += (o, e) =>
             {
-                st.Save();
-                if (st.NightDim) EvaluateNightSchedule(forceReapply: true);
+                // trailing edge of the drag rate limit: the newest slider value, then stop until it moves again
+                if (nightDragPending) { nightDragPending = false; ApplyNightNow(false); }
+                else nightDragTimer.Stop();
             };
             nightCard.ResumeClicked += () =>
             {
@@ -590,6 +594,7 @@ namespace Minibar
                     if (d != null && dispSub != null) dispSub.Text = "Couldn't switch input on " + d.Name;
                 }
             };
+            dsvc.WriteDone += (key, pct) => dispState.MarkApplied(key, pct, brightClock.ElapsedMilliseconds);
             dsvc.WriteFailed += key =>
             {
                 dispState.MarkFailed(key);
@@ -802,7 +807,36 @@ namespace Minibar
             nightCard?.SetStatus(null, false);
         }
 
-        void EvaluateNightSchedule(bool forceReapply = false)
+        // Night card changed (fade, times, per screen, a Night brightness slider). Inside the window the exact night level is
+        // applied right away (no fade, no waiting for the 30 s tick). While a slider is dragged, writes go out at most every
+        // NightDragMs (leading + trailing edge) and nothing is saved; the release sends the final value to every screen.
+        public const int NightDragMs = 100;
+        Timer nightDragTimer;
+        bool nightDragPending;
+
+        void OnNightSettingsChanged(bool dragging)
+        {
+            if (dragging)
+            {
+                if (nightDragTimer != null && nightDragTimer.Enabled) { nightDragPending = true; return; }
+                ApplyNightNow(false);
+                nightDragTimer?.Start();
+                return;
+            }
+            nightDragTimer?.Stop();
+            nightDragPending = false;
+            st.Save();
+            ApplyNightNow(true);
+        }
+
+        void ApplyNightNow(bool final)
+        {
+            if (!st.NightDim) return;
+            nightSession.SkipFade();
+            EvaluateNightSchedule(forceReapply: true, forceWrite: final);
+        }
+
+        void EvaluateNightSchedule(bool forceReapply = false, bool forceWrite = false)
         {
             try
             {
@@ -811,7 +845,7 @@ namespace Minibar
                 var current = dispState.Displays.Count > 0 ? dispState.Displays : dlist.Displays;
                 if (current.Count == 0) { pendingScheduleEval = true; RefreshDisplaysQuick(); return; }
                 bool full = st.NightFullscreen && FullscreenProbe.IsFullscreenActive();
-                var act = nightSession.EvaluateSchedule(DateTime.Now, st, full, current);
+                var act = nightSession.EvaluateSchedule(DateTime.Now, st, full, current, forceWrite);
                 nightCard?.SetStatus(act.Status, act.CanResume);
                 foreach (var kv in act.Writes) ApplyDisplayBrightness(kv.Key, kv.Value);
                 if (nightTimer != null) nightTimer.Interval = act.CatchingUp ? 2500 : 30000;
@@ -2155,7 +2189,7 @@ namespace Minibar
         public DisplayStateStore DispStateForTest => dispState;
         public BrightnessFlyout FlyoutForTest { get { EnsureFlyout(); return flyout; } }
         public void TriggerFlyoutOpenForTest() { EnsureFlyout(); flyout.Open(new Point(-4000, -4000), nightSession.DimNowActive); }
-        public void ToggleNightScheduleForTest(bool on) { nightToggle.On = on; st.NightDim = on; if (on) StartNightSchedule(); else StopNightSchedule(); RelayoutDisplays(); }
+        public void ToggleNightScheduleForTest(bool on) { nightToggle.On = on; st.NightDim = on; if (on) { nightSession.SkipFade(); StartNightSchedule(); } else StopNightSchedule(); RelayoutDisplays(); }
         public void ToggleSyncForTest(bool on) { syncToggle.On = on; st.SyncBrightness = on; UpdateWmiWatcher(); RelayoutDisplays(); }
         public void TriggerExternalWmiForTest(string inst, int pct) => OnExternalWmiBrightness(inst, pct);
         public InternalBrightnessPoller PollerForTest => ipoll;
@@ -2169,6 +2203,8 @@ namespace Minibar
             return ipoll;
         }
         public NightSession NightForTest => nightSession;
+        public Settings SettingsForTest => st;
+        public void EvaluateNightForTest() => EvaluateNightSchedule();
         public AppInfo SelfForTest => self;
         public UpdateList UpdatesForTest => ulist;
         public FlatBtn AppsUpdateAllBtnForTest => appsUpdateAllBtn;

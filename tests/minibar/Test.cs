@@ -266,6 +266,7 @@ static class Test
     {
         MainWindow.LiveBrightnessSources = false;      // never read the real built-in panel
         DisplayService.NoHardwareWritesForTest = true; // never change a real screen
+        DisplayService.NoHardwareScansForTest = true;
         if (args.Length > 1 && args[0] == "e2e") return E2E(args[1]);
         if (args.Length > 1 && args[0] == "render") return Render(args[1]);
 
@@ -439,6 +440,7 @@ static class Test
             new DisplayInfo { Key = "INT", Name = "Built-in", Internal = true, DevicePath = @"\\?\DISPLAY#BOE0A1B#4&1&0&UID1#{x}", State = BrightState.Ok, Brightness = 60 },
         }, DateTime.UtcNow);
         stStore.RecordWrite("INT", 35, 1000);
+        stStore.MarkApplied("INT", 35, 1100);
         bool echoHandled = stStore.ProcessExternalWmiBrightness(@"DISPLAY\BOE0A1B\4&1&0&UID1_0", 35, 1200, true, out _, out _);
         Ok(!echoHandled, "ProcessExternalWmiBrightness suppresses Minibar's own echo write within 600ms");
         bool realKey = stStore.ProcessExternalWmiBrightness(@"DISPLAY\BOE0A1B\4&1&0&UID1_0", 80, 2000, true, out var wmiTgt, out var wmiSync);
@@ -450,5 +452,17 @@ static class Test
         Ok(otherInst && wmiTgt2.Key == "INT" && wmiSync2.Count == 0, "an unmatched WMI instance name still maps to the built-in display (by Internal)");
         stStore.RecordWrite("INT", 40, 7000); stStore.RecordWrite("INT", 45, 7050);
         Ok(!stStore.ProcessExternalWmiBrightness(null, 40, 7200, true, out _, out _), "the echo of an earlier write in a fast run is ignored");
+        // a scheduled write still waiting behind slow DDC/CI: the panel reads the old level, which is not a manual change
+        stStore.MarkApplied("INT", 45, 7300);
+        stStore.RecordWrite("INT", 93, 10000);
+        Ok(stStore.HasWriteInFlight("INT", 10900) && !stStore.ProcessExternalWmiBrightness(null, 45, 10900, false, out _, out _),
+            "a reading of the old level while Minibar's write is in flight is ignored (past the 600 ms window)");
+        stStore.MarkApplied("INT", 93, 11000);
+        Ok(!stStore.HasWriteInFlight("INT", 11001) && !stStore.ProcessExternalWmiBrightness(null, 93, 11300, false, out _, out _),
+            "after the write lands its echo is ignored for 600 ms from when it landed");
+        Ok(stStore.ProcessExternalWmiBrightness(null, 60, 12500, false, out var nTgt, out _) && nTgt.Brightness == 60,
+            "a real outside change after the write landed is taken");
+        stStore.RecordWrite("INT", 20, 20000);
+        Ok(!stStore.HasWriteInFlight("INT", 20000 + DisplayStateStore.InFlightMaxMs + 1), "a lost write stops blocking outside changes after 3 s");
     }
 }
