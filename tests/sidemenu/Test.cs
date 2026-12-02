@@ -694,6 +694,50 @@ static class SideTest
             try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\Minibar-Sandbox", false); } catch { }
         }
 
+        // flyout live brightness transition while open + taskbar-safe placement
+        {
+            var store = new DisplayStateStore();
+            store.MergeScanned(new List<DisplayInfo>
+            {
+                new DisplayInfo { Key = @"\\.\DISPLAY1", Name = "Built-in", Internal = true, State = BrightState.Reading, Brightness = -1 },
+                new DisplayInfo { Key = @"\\.\DISPLAY2", Name = "Odyssey", Internal = false, State = BrightState.Reading, Brightness = -1 }
+            }, DateTime.UtcNow);
+            using (var fly = new BrightnessFlyout(1f, store))
+            {
+                fly.SyncScanned();
+                Ok(fly.ListForTest.Displays.Count == 2 && fly.ListForTest.Displays[0].State == BrightState.Reading,
+                    "flyout starts in Reading state when brightness has not landed yet");
+                fly.SyncBrightness(@"\\.\DISPLAY1", 34, null);
+                fly.SyncBrightness(@"\\.\DISPLAY2", 14, null);
+                Ok(fly.ListForTest.Displays[0].State == BrightState.Ok && fly.ListForTest.Displays[0].Brightness == 34
+                    && fly.ListForTest.Displays[1].State == BrightState.Ok && fly.ListForTest.Displays[1].Brightness == 14,
+                    "completing initial brightness read switches open flyout off Reading immediately");
+            }
+
+            var mon = new Rectangle(0, 0, 1920, 1080);
+            var waBottom = new Rectangle(0, 0, 1920, 1032); // 48 px Windows 11 bottom taskbar
+            int gap = 12;
+            var rSmall = FlyoutPlacement.ComputeBounds(new Point(1750, 1056), new Size(340, 94), waBottom, mon, gap);
+            var rBig = FlyoutPlacement.ComputeBounds(new Point(1750, 1056), new Size(340, 200), waBottom, mon, gap);
+            Ok(rSmall.Bottom <= waBottom.Bottom - gap && rBig.Bottom <= waBottom.Bottom - gap && rBig.Bottom == rSmall.Bottom && rBig.Top < rSmall.Top,
+                "flyout anchors above bottom taskbar and expands upward when height grows");
+
+            var waTop = new Rectangle(0, 48, 1920, 1032);
+            var rTop = FlyoutPlacement.ComputeBounds(new Point(1750, 24), new Size(340, 200), waTop, mon, gap);
+            Ok(rTop.Top == waTop.Top + gap && rTop.Bottom <= waTop.Bottom - gap,
+                "flyout opens below top taskbar and stays inside workingArea");
+
+            var waLeft = new Rectangle(64, 0, 1856, 1080);
+            var rLeft = FlyoutPlacement.ComputeBounds(new Point(32, 950), new Size(340, 200), waLeft, mon, gap);
+            Ok(rLeft.Left >= waLeft.Left + gap && rLeft.Bottom <= waLeft.Bottom - gap,
+                "flyout respects left taskbar workingArea");
+
+            var waRight = new Rectangle(0, 0, 1856, 1080);
+            var rRight = FlyoutPlacement.ComputeBounds(new Point(1888, 950), new Size(340, 200), waRight, mon, gap);
+            Ok(rRight.Right <= waRight.Right - gap && rRight.Bottom <= waRight.Bottom - gap,
+                "flyout respects right taskbar workingArea");
+        }
+
         // the flyout's compact list
         using (var dl = new DisplayList(1f) { Compact = true, Size = new Size(316, 300) })
         {

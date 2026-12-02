@@ -142,6 +142,18 @@ namespace Minibar
             if (st.BrightnessTray) { UpdateTray(); TrayPromote.Start(); }
             if (st.NightDim) StartNightSchedule();
             if (st.SyncBrightness) RefreshDisplaysQuick();
+            else if (hidden && st.BrightnessTray)
+            {
+                // Quiet brightness-only warm-up ~1.5 s after --tray startup (zero DDC/CI 0x60 or Hz queries)
+                var warmup = new Timer { Interval = 1500 };
+                warmup.Tick += (o, e) =>
+                {
+                    warmup.Stop();
+                    warmup.Dispose();
+                    if (!IsDisposed && dispState.Displays.Count == 0) RefreshDisplaysQuick();
+                };
+                warmup.Start();
+            }
             UpdateWmiWatcher();
         }
 

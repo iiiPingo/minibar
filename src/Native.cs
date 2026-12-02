@@ -281,5 +281,40 @@ namespace Minibar
             int rx = Math.Max(0, Math.Min(b.Width - s, cx - s / 2)), ry = Math.Max(0, Math.Min(b.Height - s, cy - s / 2));
             return new Rectangle(rx, ry, Math.Min(s, b.Width), Math.Min(s, b.Height));
         }
+        // Live Win32 monitor + work area (never stale from .NET Screen static cache)
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public int dwFlags;
+        }
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        public static bool MonitorWorkArea(Point pt, out Rectangle workingArea, out Rectangle monitorBounds)
+        {
+            try
+            {
+                IntPtr hm = MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, 2 /* MONITOR_DEFAULTTONEAREST */);
+                if (hm != IntPtr.Zero)
+                {
+                    var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                    if (GetMonitorInfo(hm, ref mi))
+                    {
+                        workingArea = Rectangle.FromLTRB(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom);
+                        monitorBounds = Rectangle.FromLTRB(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right, mi.rcMonitor.Bottom);
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            workingArea = Rectangle.Empty;
+            monitorBounds = Rectangle.Empty;
+            return false;
+        }
     }
 }

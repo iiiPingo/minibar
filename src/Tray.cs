@@ -126,6 +126,27 @@ namespace Minibar
         }
     }
 
+    static class FlyoutPlacement
+    {
+        // Anchors strictly inside workingArea with `gap` margin; top taskbar opens below it, otherwise above bottom taskbar.
+        public static Rectangle ComputeBounds(Point anchor, Size size, Rectangle workingArea, Rectangle monitorBounds, int gap)
+        {
+            int x = anchor.X - size.Width / 2;
+            int minX = workingArea.Left + gap;
+            int maxX = workingArea.Right - size.Width - gap;
+            if (maxX < minX) x = workingArea.Left + Math.Max(0, (workingArea.Width - size.Width) / 2);
+            else x = Math.Max(minX, Math.Min(x, maxX));
+
+            int minY = workingArea.Top + gap;
+            int maxY = workingArea.Bottom - size.Height - gap;
+            int y = workingArea.Top > monitorBounds.Top ? minY : maxY;
+            if (maxY < minY) y = Math.Max(workingArea.Top, workingArea.Bottom - size.Height);
+            else y = Math.Max(minY, Math.Min(y, maxY));
+
+            return new Rectangle(x, y, size.Width, size.Height);
+        }
+    }
+
     // The small window above the tray: one brightness slider per screen (the Displays page's list, compact).
     // Uses the shared live display state store for instant opening and fast background-only brightness reads (never DDC/CI 0x60 caps or Hz enum).
     sealed class BrightnessFlyout : Form
@@ -246,6 +267,7 @@ namespace Minibar
             }
             else
             {
+                if (!IsHandleCreated) CreateHandle();
                 if (fallbackSvc == null)
                 {
                     fallbackSvc = new DisplayService(a => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { } });
@@ -275,8 +297,7 @@ namespace Minibar
         public void SyncBrightness(string key, int pct, string why)
         {
             if (IsDisposed) return;
-            if (pct < 0) list.SetBrightness(key, pct, why);
-            else list.ApplyBrightnessDisplay(key, pct);
+            list.SetBrightness(key, pct, why);
         }
 
         public void SyncFailed(string key)
@@ -304,12 +325,13 @@ namespace Minibar
             int n = list.Displays.Count;
             list.Size = new Size(S(340) - 2 * Pad, list.HeightFor(n));
             var size = new Size(S(340), Pad + HeadH + list.Height + S(4));
-            var wa = Screen.FromPoint(anchor).WorkingArea;
-            var sb = Screen.FromPoint(anchor).Bounds;
-            int x = Math.Max(wa.Left + Pad, Math.Min(anchor.X - size.Width / 2, wa.Right - size.Width - Pad));
-            // taskbar at the top: open below it, otherwise above it
-            int y = wa.Top > sb.Top ? wa.Top + Pad : wa.Bottom - size.Height - Pad;
-            Bounds = new Rectangle(x, y, size.Width, size.Height);
+            if (!Native.MonitorWorkArea(anchor, out var wa, out var sb))
+            {
+                var scr = Screen.FromPoint(anchor);
+                wa = scr.WorkingArea;
+                sb = scr.Bounds;
+            }
+            Bounds = FlyoutPlacement.ComputeBounds(anchor, size, wa, sb, Pad);
             PositionHeader();
             Invalidate();
         }

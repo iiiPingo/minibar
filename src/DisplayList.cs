@@ -239,6 +239,8 @@ namespace Minibar
         {
             var d = shown.Find(x => x.Key == key);
             if (d == null || drag == d) return;
+            d.State = BrightState.Ok;
+            d.Why = null;
             d.Brightness = DisplayMath.Clamp(pct);
             Co(d).Reset();
             Invalidate();
