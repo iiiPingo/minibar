@@ -117,6 +117,21 @@ namespace Minibar
             return DisplayMath.Clamp((int)Math.Round(dayPct + (nightPct - dayPct) * p));
         }
 
+        // Fade progress for one evaluation. Instant, or the fade time already over: 1 (the exact night level). Otherwise
+        // elapsed / fade from the cycle start; or, when the schedule joined this cycle part-way through (turned on, or From
+        // moved, during the fade), from the join time over the fade time that's left, so it eases from where the screens
+        // are instead of jumping to the cycle's progress.
+        public static double FadeProgress(DateTime nowLocal, DateTime cycleStart, int fadeMin, DateTime? joinedAt)
+        {
+            if (fadeMin <= 0) return 1.0;
+            DateTime fadeEnd = cycleStart.AddMinutes(fadeMin);
+            if (nowLocal >= fadeEnd) return 1.0;
+            DateTime from = joinedAt != null && joinedAt.Value > cycleStart ? joinedAt.Value : cycleStart;
+            if (from >= fadeEnd) return 1.0;
+            double p = (nowLocal - from).TotalMinutes / (fadeEnd - from).TotalMinutes;
+            return Math.Max(0.0, Math.Min(1.0, p));
+        }
+
         public static int NightTargetFor(Settings st, string displayKey)
         {
             if (st == null) return 20;
@@ -157,8 +172,8 @@ namespace Minibar
 
         DateTime? activeCycleId;
         DateTime? manualPausedCycleId;
-        DateTime? skipFadeCycleId;   // he changed the schedule during this cycle: go straight to the night level
-        bool skipFadeRequested;
+        DateTime? joinCycleId, joinedAt;   // the schedule started part-way through this cycle: ease from the join time
+        bool joinRequested;
         bool fullscreenPaused;
         bool catchUpPending;
 
@@ -172,16 +187,17 @@ namespace Minibar
             lastSent.Clear();
             activeCycleId = null;
             manualPausedCycleId = null;
-            skipFadeCycleId = null;
-            skipFadeRequested = false;
+            joinCycleId = null;
+            joinedAt = null;
+            joinRequested = false;
             fullscreenPaused = false;
             catchUpPending = false;
         }
 
-        // He turned the schedule on, picked a fade, moved a time or the Night brightness slider: if the current time is in
-        // the window, the next evaluation applies the exact night level now instead of fading (the fade is only for a
-        // cycle that starts by itself).
-        public void SkipFade() { skipFadeRequested = true; }
+        // He turned the schedule on or changed its times. If the next evaluation lands in the middle of a cycle this session
+        // wasn't running yet, the fade starts from the screens' current level at that moment and runs over the fade time
+        // left (no jump). A cycle already running is unaffected, and so is Instant or a fade that's already over.
+        public void JoinMidFade() { joinRequested = true; }
 
         public List<KeyValuePair<string, int>> ToggleDimNow(IReadOnlyList<DisplayInfo> displays, Settings st)
         {
@@ -271,15 +287,17 @@ namespace Minibar
                 lastSent.Clear();
                 activeCycleId = null;
                 manualPausedCycleId = null;
-                skipFadeCycleId = null;
-                skipFadeRequested = false;   // turned on outside the window: the next cycle fades normally
+                joinCycleId = null;
+                joinedAt = null;
+                joinRequested = false;   // turned on outside the window: the next cycle fades normally from its start
                 fullscreenPaused = false;
                 catchUpPending = false;
                 return act;
             }
 
             act.IsActive = true;
-            if (activeCycleId != w.CycleId)
+            bool newCycle = activeCycleId != w.CycleId;
+            if (newCycle)
             {
                 // New night cycle began: reset prior cycle state
                 scheduleSaved.Clear();
@@ -289,11 +307,14 @@ namespace Minibar
                 catchUpPending = false;
                 if (manualPausedCycleId != null && manualPausedCycleId != w.CycleId)
                     manualPausedCycleId = null;
-                if (skipFadeCycleId != null && skipFadeCycleId != w.CycleId)
-                    skipFadeCycleId = null;
+                if (joinCycleId != null && joinCycleId != w.CycleId) { joinCycleId = null; joinedAt = null; }
             }
-            if (skipFadeRequested) { skipFadeCycleId = w.CycleId; skipFadeRequested = false; }
-            double progress = skipFadeCycleId == w.CycleId ? 1.0 : w.Progress;
+            if (joinRequested)
+            {
+                if (newCycle) { joinCycleId = w.CycleId; joinedAt = nowLocal; }
+                joinRequested = false;
+            }
+            double progress = DimSchedule.FadeProgress(nowLocal, w.CycleId, st.NightFadeMin, joinCycleId == w.CycleId ? joinedAt : null);
 
             if (DimNowActive)
             {

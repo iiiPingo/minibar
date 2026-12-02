@@ -464,5 +464,19 @@ static class Test
             "a real outside change after the write landed is taken");
         stStore.RecordWrite("INT", 20, 20000);
         Ok(!stStore.HasWriteInFlight("INT", 20000 + DisplayStateStore.InFlightMaxMs + 1), "a lost write stops blocking outside changes after 3 s");
+
+        // 6. Night schedule 05:30 -> 05:45, Fade 15 min, at 05:36: gradual (80 + (20 - 80) * 6/15 = 56), not the instant 20
+        var fadeSt = new Settings { NightDim = true, NightStart = "05:30", NightEnd = "05:45", NightFadeMin = 15, NightLevel = 20 };
+        var fadeDs = new List<DisplayInfo> { new DisplayInfo { Key = "D", State = BrightState.Ok, Brightness = 80 } };
+        var fadeAct = new NightSession().EvaluateSchedule(new DateTime(2026, 12, 2, 5, 36, 0), fadeSt, false, fadeDs);
+        int fadeVal = fadeAct.Writes.Count == 1 ? fadeAct.Writes[0].Value : -1;
+        Ok(fadeAct.IsActive && fadeVal == 56, "Fade 15 min at 05:36 of 05:30-05:45 gives 56% (gradual), not 20% (got " + fadeVal + ")");
+        Ok(Math.Abs(DimSchedule.FadeProgress(new DateTime(2026, 12, 2, 5, 36, 0), new DateTime(2026, 12, 2, 5, 30, 0), 15, null) - 0.4) < 1e-9
+            && DimSchedule.FadeProgress(new DateTime(2026, 12, 2, 5, 45, 0), new DateTime(2026, 12, 2, 5, 30, 0), 15, null) == 1.0
+            && DimSchedule.FadeProgress(new DateTime(2026, 12, 2, 5, 36, 0), new DateTime(2026, 12, 2, 5, 30, 0), 0, null) == 1.0,
+            "fade progress: elapsed / fade, 1 once the fade time is over, 1 for Instant");
+        fadeSt.NightFadeMin = 0;
+        var instAct = new NightSession().EvaluateSchedule(new DateTime(2026, 12, 2, 5, 36, 0), fadeSt, false, fadeDs);
+        Ok(instAct.Writes.Count == 1 && instAct.Writes[0].Value == 20, "Fade Instant at 05:36 goes straight to 20%");
     }
 }

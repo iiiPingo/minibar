@@ -508,7 +508,7 @@ namespace Minibar
             {
                 st.NightDim = nightToggle.On;
                 st.Save();
-                if (st.NightDim) { nightSession.SkipFade(); StartNightSchedule(); } else StopNightSchedule();
+                if (st.NightDim) { nightSession.JoinMidFade(); StartNightSchedule(); } else StopNightSchedule();
                 RelayoutDisplays();
             };
             p.Controls.Add(nightToggle);
@@ -807,8 +807,9 @@ namespace Minibar
             nightCard?.SetStatus(null, false);
         }
 
-        // Night card changed (fade, times, per screen, a Night brightness slider). Inside the window the exact night level is
-        // applied right away (no fade, no waiting for the 30 s tick). While a slider is dragged, writes go out at most every
+        // Night card changed (fade, times, per screen, a Night brightness slider). Inside the window it's evaluated right
+        // away instead of at the next 30 s tick: Instant or a finished fade = the exact night level, a fade in progress = its
+        // current step toward the new level (DimSchedule.FadeProgress). While a slider is dragged, writes go out at most every
         // NightDragMs (leading + trailing edge) and nothing is saved; the release sends the final value to every screen.
         public const int NightDragMs = 100;
         Timer nightDragTimer;
@@ -832,7 +833,7 @@ namespace Minibar
         void ApplyNightNow(bool final)
         {
             if (!st.NightDim) return;
-            nightSession.SkipFade();
+            nightSession.JoinMidFade();   // only matters if a time change moved the cycle start; a running fade keeps going
             EvaluateNightSchedule(forceReapply: true, forceWrite: final);
         }
 
@@ -2189,7 +2190,7 @@ namespace Minibar
         public DisplayStateStore DispStateForTest => dispState;
         public BrightnessFlyout FlyoutForTest { get { EnsureFlyout(); return flyout; } }
         public void TriggerFlyoutOpenForTest() { EnsureFlyout(); flyout.Open(new Point(-4000, -4000), nightSession.DimNowActive); }
-        public void ToggleNightScheduleForTest(bool on) { nightToggle.On = on; st.NightDim = on; if (on) { nightSession.SkipFade(); StartNightSchedule(); } else StopNightSchedule(); RelayoutDisplays(); }
+        public void ToggleNightScheduleForTest(bool on) { nightToggle.On = on; st.NightDim = on; if (on) { nightSession.JoinMidFade(); StartNightSchedule(); } else StopNightSchedule(); RelayoutDisplays(); }
         public void ToggleSyncForTest(bool on) { syncToggle.On = on; st.SyncBrightness = on; UpdateWmiWatcher(); RelayoutDisplays(); }
         public void TriggerExternalWmiForTest(string inst, int pct) => OnExternalWmiBrightness(inst, pct);
         public InternalBrightnessPoller PollerForTest => ipoll;

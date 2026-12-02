@@ -123,18 +123,34 @@ static class SideTest
             foreach (var w in ib.Writes) ids.First(x => x.Key == w.Key).Brightness = w.Value;
             Ok(isess.EvaluateSchedule(new DateTime(2026, 12, 2, 23, 1, 0), ist, false, ids, forceWrite: true).Writes.Count == 2,
                 "forceWrite (slider release) sends the final value even when the screens already show it");
-            // a 30 min fade that he changes mid-fade: SkipFade goes straight to the exact level
+            // a 30 min fade: a running cycle follows elapsed / fade; turning it on mid-fade eases from the current level
             var fst = new Settings { NightDim = true, NightStart = "20:00", NightEnd = "07:00", NightFadeMin = 30, NightLevel = 20 };
             var fds = new List<DisplayInfo> { new DisplayInfo { Key = "OD", State = BrightState.Ok, Brightness = 80 } };
             var fsess = new NightSession();
-            Ok(fsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 0), fst, false, fds).Writes.Single().Value == 50, "a cycle that starts by itself still fades (50% at 15 of 30 min)");
-            fsess.SkipFade();
-            Ok(fsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 10), fst, false, fds).Writes.Single().Value == 20, "a change he makes during the fade applies the exact night level at once");
+            Ok(fsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 0), fst, false, fds).Writes.Single().Value == 50, "a running cycle fades (50% at 15 of 30 min)");
+            fds[0].Brightness = 50;
+            fsess.JoinMidFade();   // e.g. he edited the end time: the cycle already running is not restarted
+            Ok(fsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 10), fst, false, fds).Writes.Count == 0, "a settings change mid-fade keeps the fade going (no snap to 20%)");
+            fst.NightLevel = 40;   // Night brightness moved mid-fade: next step toward the new level, not the level itself
+            var fmv = fsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 20), fst, false, fds);
+            Ok(fmv.Writes.Single().Value == 60, "moving Night brightness mid-fade applies the faded value toward it at once (" + fmv.Writes.Single().Value + ")");
+            fst.NightLevel = 20;
+            var jds = new List<DisplayInfo> { new DisplayInfo { Key = "OD", State = BrightState.Ok, Brightness = 80 } };
+            var jsess = new NightSession();
+            jsess.JoinMidFade();   // turned on at 20:15, half way through the 30 min fade
+            Ok(jsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 0), fst, false, jds).Writes.Count == 0, "turned on mid-fade: no jump, starts from the current 80%");
+            var j2 = jsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 22, 30), fst, false, jds);
+            Ok(j2.Writes.Single().Value == 50, "then eases over the 15 min left (50% half way, " + j2.Writes.Single().Value + ")");
+            jds[0].Brightness = 50;
+            Ok(jsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 30, 0), fst, false, jds).Writes.Single().Value == 20, "and reaches the night level when the fade time is over");
+            var lsess = new NightSession(); jds[0].Brightness = 80;
+            lsess.JoinMidFade();   // turned on after the fade time: straight to the level
+            Ok(lsess.EvaluateSchedule(new DateTime(2026, 12, 2, 21, 0, 0), fst, false, jds).Writes.Single().Value == 20, "turned on after the fade time is over: the exact night level");
             var nsess = new NightSession();
-            nsess.SkipFade();   // turned on in the daytime
+            nsess.JoinMidFade();   // turned on in the daytime
             nsess.EvaluateSchedule(new DateTime(2026, 12, 2, 12, 0, 0), fst, false, fds);
             fds[0].Brightness = 80;
-            Ok(nsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 0), fst, false, fds).Writes.Single().Value == 50, "turned on outside the window: the next cycle fades normally");
+            Ok(nsess.EvaluateSchedule(new DateTime(2026, 12, 2, 20, 15, 0), fst, false, fds).Writes.Single().Value == 50, "turned on outside the window: the next cycle fades normally from its start");
         }
 
         // 3. NightSession: manual override pause, resume, next-cycle reset, fullscreen pause & catch-up
