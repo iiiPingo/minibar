@@ -1,5 +1,15 @@
-MINIBAR 2.4.0
+MINIBAR 2.5.0
 Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
+
+NEW IN 2.5.0: More display controls
+- Monitors that support it get a small arrow button next to their input pill on
+  the Displays page. Click it to open Contrast, Sharpness and Color preset
+  (sRGB, 6500K, User 1 and so on) for that screen. Click it again to close it.
+- Minibar only reads these when you open the drawer, so the Displays page and
+  the tray slider open just as fast as before. Built-in laptop screens and
+  monitors without these settings don't show the button.
+- Changing the color preset also refreshes Contrast and Sharpness, since many
+  monitors change them with the preset.
 
 NEW IN 2.4.0: Scheduled dimming, quick display controls & hub shortcuts
 - Night schedule (Displays page, off by default): slowly dims your screens between

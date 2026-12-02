@@ -620,6 +620,29 @@ namespace Minibar
             };
             dlist.InputSelected += (d, code) => dsvc.SetInput(d.Key, code);
 
+            // More display controls: support comes from the cached capabilities string; values are read only when the drawer opens
+            dsvc.ExtrasCapsRead += (g, key, caps) =>
+            {
+                if (g != dispGen) return;
+                dispState.SetExtrasCaps(key, caps);
+                dlist.SetExtrasCaps(key, caps);
+            };
+            dsvc.ExtrasRead += (key, v) => dlist.SetExtraValues(key, v);
+            dsvc.VcpWritten += (key, code, ok) =>
+            {
+                if (ok)
+                {
+                    // a new color preset often changes contrast and sharpness too: read them again
+                    if (code == DdcCapabilities.VcpColorPreset) dsvc.ReadExtras(key);
+                    return;
+                }
+                var d = dlist.Displays.FirstOrDefault(x => x.Key == key);
+                string what = code == DdcCapabilities.VcpContrast ? "contrast" : code == DdcCapabilities.VcpSharpness ? "sharpness" : "the color preset";
+                if (d != null && dispSub != null) dispSub.Text = "Couldn't change " + what + " on " + d.Name;
+            };
+            dlist.ExtrasOpened += d => dsvc.ReadExtras(d.Key);
+            dlist.VcpChanged += (d, code, raw) => dsvc.SetVcp(d.Key, code, raw);
+
             dispDebounce = new Timer { Interval = 450 };
             dispDebounce.Tick += (o, e) =>
             {

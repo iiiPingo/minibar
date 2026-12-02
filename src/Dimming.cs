@@ -497,6 +497,121 @@ namespace Minibar
             }
             return null;
         }
+
+        // ---- More display controls: VCP 0x12 Contrast, 0x87 Sharpness, 0x14 Color preset
+        public const byte VcpContrast = 0x12, VcpColorPreset = 0x14, VcpSharpness = 0x87;
+
+        static readonly Dictionary<int, string> KnownPresets = new Dictionary<int, string>
+        {
+            { 0x01, "sRGB" }, { 0x02, "Native" }, { 0x03, "4000K" }, { 0x04, "5000K" }, { 0x05, "6500K" },
+            { 0x06, "7500K" }, { 0x07, "8200K" }, { 0x08, "9300K" }, { 0x09, "10000K" }, { 0x0A, "11500K" },
+            { 0x0B, "User 1" }, { 0x0C, "User 2" }, { 0x0D, "User 3" },
+        };
+
+        public static string PresetName(int code) => KnownPresets.TryGetValue(code, out var n) ? n : null;
+
+        // the presets to offer: the known ones from 14(...), plus the current value if the monitor is on one we skipped
+        public static List<InputOption> PresetOptions(List<InputOption> parsed, int current)
+        {
+            var list = parsed != null ? new List<InputOption>(parsed) : new List<InputOption>();
+            if (current > 0 && !list.Any(o => o.Code == current))
+                list.Add(new InputOption { Code = current, Name = PresetName(current) ?? "Custom" });
+            return list;
+        }
+
+        public static DisplayExtrasCaps ParseExtras(string capabilities)
+        {
+            var caps = new DisplayExtrasCaps();
+            if (string.IsNullOrWhiteSpace(capabilities)) return caps;
+            string vcpBody = ExtractBlock(capabilities, "vcp");
+            if (string.IsNullOrEmpty(vcpBody)) return caps;
+            var codes = ParseVcpCodes(vcpBody);
+            caps.Contrast = codes.ContainsKey(VcpContrast);
+            caps.Sharpness = codes.ContainsKey(VcpSharpness);
+            if (codes.TryGetValue(VcpColorPreset, out string values) && !string.IsNullOrEmpty(values))
+            {
+                var seen = new HashSet<int>();
+                foreach (int code in HexTokens(values))
+                {
+                    string name = PresetName(code);
+                    if (name == null || !seen.Add(code)) continue;   // vendor-only codes have no clean name: skipped
+                    caps.ColorPresets.Add(new InputOption { Code = code, Name = name });
+                }
+            }
+            return caps;
+        }
+
+        // every VCP code in the vcp(...) block -> its value list (null when it has none)
+        static Dictionary<int, string> ParseVcpCodes(string vcpBody)
+        {
+            var map = new Dictionary<int, string>();
+            int i = 0;
+            while (i < vcpBody.Length)
+            {
+                while (i < vcpBody.Length && char.IsWhiteSpace(vcpBody[i])) i++;
+                if (i >= vcpBody.Length) break;
+                if (vcpBody[i] == ')') { i++; continue; }
+                int start = i;
+                while (i < vcpBody.Length && !char.IsWhiteSpace(vcpBody[i]) && vcpBody[i] != '(' && vcpBody[i] != ')') i++;
+                string token = vcpBody.Substring(start, i - start);
+                int j = i;
+                while (j < vcpBody.Length && char.IsWhiteSpace(vcpBody[j])) j++;
+                string inner = null;
+                if (j < vcpBody.Length && vcpBody[j] == '(')
+                {
+                    int depth = 0, innerStart = j + 1;
+                    for (i = j; i < vcpBody.Length; i++)
+                    {
+                        if (vcpBody[i] == '(') depth++;
+                        else if (vcpBody[i] == ')' && --depth == 0) { inner = vcpBody.Substring(innerStart, i - innerStart); i++; break; }
+                    }
+                    if (inner == null) i = vcpBody.Length;
+                }
+                // some monitors run codes together ("021012"): read them two hex digits at a time; a value list belongs to the last
+                var parts = HexTokens(token).ToList();
+                for (int k = 0; k < parts.Count; k++)
+                {
+                    bool last = k == parts.Count - 1;
+                    if (!map.ContainsKey(parts[k]) || (last && inner != null)) map[parts[k]] = last ? inner : null;
+                }
+            }
+            return map;
+        }
+
+        static IEnumerable<int> HexTokens(string values)
+        {
+            foreach (var tok in values.Split(new[] { ' ', '\t', '\r', '\n', ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (tok.Length > 2 && tok.Length % 2 == 0 && tok.All(Uri.IsHexDigit))
+                {
+                    for (int k = 0; k < tok.Length; k += 2) yield return int.Parse(tok.Substring(k, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                    continue;
+                }
+                if (tok.Length <= 2 && int.TryParse(tok, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int code) && code > 0 && code <= 0xFF)
+                    yield return code;
+            }
+        }
+    }
+
+    // which of the extra controls a monitor's capabilities string lists (parsed from the cached string, no extra query)
+    sealed class DisplayExtrasCaps
+    {
+        public bool Contrast, Sharpness;
+        public List<InputOption> ColorPresets = new List<InputOption>();
+        public bool HasPresets => ColorPresets.Count >= 2;
+        public bool Any => Contrast || Sharpness || HasPresets;
+        public DisplayExtrasCaps Clone() => new DisplayExtrasCaps { Contrast = Contrast, Sharpness = Sharpness, ColorPresets = new List<InputOption>(ColorPresets) };
+    }
+
+    // values read when the drawer opens. Continuous ones are in percent of the monitor's reported max; -1 = not read
+    sealed class DisplayExtrasValues
+    {
+        public int Contrast = -1, Sharpness = -1, ColorPreset = -1;
+        public uint ContrastMax, SharpnessMax;
+        public bool Failed;
+
+        public static int ToPercent(uint cur, uint max) => max == 0 ? -1 : DisplayMath.Clamp((int)Math.Round(Math.Min(cur, max) * 100.0 / max));
+        public static uint ToRaw(int pct, uint max) => (uint)Math.Round(DisplayMath.Clamp(pct) * max / 100.0);
     }
 
     static class FullscreenProbe

@@ -19,6 +19,18 @@ namespace Minibar
         public event Action<DisplayInfo, int> PreviewChanged; // immediate UI sync while dragging
         public event Action<DisplayInfo, int> RateSelected;
         public event Action<DisplayInfo, int> InputSelected;
+        public event Action<DisplayInfo> ExtrasOpened;                // the drawer opened without values: read them
+        public event Action<DisplayInfo, byte, uint> VcpChanged;     // Contrast / Sharpness (raw, rate-limited) or Color preset code
+
+        // the "More display controls" drawer: which cards are open, and its sliders (Contrast 0x12, Sharpness 0x87)
+        sealed class XSlider { public Rectangle Hit, Track; public DisplayInfo D; public byte Code; }
+        readonly HashSet<string> expanded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly List<XSlider> xsliders = new List<XSlider>();
+        readonly Dictionary<Tuple<string, byte>, Coalescer> xco = new Dictionary<Tuple<string, byte>, Coalescer>();
+        public const int ExtrasDragMs = 90;
+        XSlider xdrag, xhover;
+        readonly ToolTip tip = new ToolTip { ShowAlways = true };
+        string tipFor;
 
         readonly Font fName, fSub, fLabel, fValue, fPct, fIcon, fSun, fPill, fEmpty, fRow, fDrop;
         readonly SmoothScroller sc;
@@ -39,6 +51,30 @@ namespace Minibar
         int CardPx => S(Compact ? 64 : CardH);
         int GapPx => S(Compact ? 8 : 12);
         int ListW => Width - (Compact ? 0 : S(12));
+        const int DrawerRowH = 40;
+
+        public bool IsExpanded(DisplayInfo d) => !Compact && d != null && d.HasExtras && expanded.Contains(d.Key);
+
+        int DrawerRows(DisplayInfo d) => (d.Extras.Contrast ? 1 : 0) + (d.Extras.Sharpness ? 1 : 0) + (d.Extras.HasPresets ? 1 : 0);
+        int CardHeight(DisplayInfo d) => IsExpanded(d) ? CardPx + S(6 + DrawerRowH * DrawerRows(d) + 10) : CardPx;
+
+        Rectangle CardRect(DisplayInfo d)
+        {
+            int y = -sc.Value;
+            foreach (var x in shown)
+            {
+                if (x == d) return new Rectangle(0, y, ListW, CardHeight(x));
+                y += CardHeight(x) + GapPx;
+            }
+            return new Rectangle(0, y, ListW, CardPx);
+        }
+
+        void Measure()
+        {
+            int h = 0;
+            foreach (var d in shown) h += CardHeight(d) + GapPx;
+            contentH = h;
+        }
         // the height n cards need (the flyout sizes itself to fit, no scrolling)
         public int HeightFor(int n) => n == 0 ? S(40) : n * (CardPx + GapPx);
 
@@ -81,15 +117,104 @@ namespace Minibar
                     d.Inputs = was.Inputs;
                     d.CurrentInput = was.CurrentInput;
                 }
+                if (was != null && !d.Internal && d.Extras == null && was.Extras != null) d.Extras = was.Extras;
+                // a refresh clears the drawer's values; an open drawer keeps showing the old ones until the re-read lands
+                if (was != null && IsExpanded(d)) d.ExtraValues = was.ExtraValues;
             }
+            var reread = new List<DisplayInfo>();
+            foreach (var d in list) if (IsExpanded(d)) reread.Add(d);
             shown = list ?? new List<DisplayInfo>();
+            expanded.RemoveWhere(k => !shown.Exists(x => string.Equals(x.Key, k, StringComparison.OrdinalIgnoreCase)));
             if (drag != null) drag = shown.Find(x => x.Key == drag.Key);
             if (focus != null) focus = shown.Find(x => x.Key == focus.Key);
+            if (xdrag != null) { var nd = shown.Find(x => x.Key == xdrag.D.Key); if (nd == null) xdrag = null; else xdrag.D = nd; }
             hoverSlider = null;
             hoverPill = null;
+            xhover = null;
             Loading = false;
+            Measure();
             sc.Fit();
             Invalidate();
+            foreach (var d in reread) ExtrasOpened?.Invoke(d);
+        }
+
+        public void SetExtrasCaps(string key, DisplayExtrasCaps caps)
+        {
+            var d = shown.Find(x => x.Key == key);
+            if (d == null || d.Internal) return;
+            d.Extras = caps;
+            Measure();
+            sc.Fit();
+            Invalidate();
+        }
+
+        // the values read when the drawer opened. A slider he's moving keeps his value.
+        public void SetExtraValues(string key, DisplayExtrasValues v)
+        {
+            var d = shown.Find(x => x.Key == key);
+            if (d == null || v == null) return;
+            var old = d.ExtraValues;
+            if (old != null)
+            {
+                if (Busy(d, DdcCapabilities.VcpContrast)) { v.Contrast = old.Contrast; if (v.ContrastMax == 0) v.ContrastMax = old.ContrastMax; }
+                if (Busy(d, DdcCapabilities.VcpSharpness)) { v.Sharpness = old.Sharpness; if (v.SharpnessMax == 0) v.SharpnessMax = old.SharpnessMax; }
+            }
+            d.ExtraValues = v;
+            Invalidate();
+        }
+
+        bool Busy(DisplayInfo d, byte code) => (xdrag != null && xdrag.D.Key == d.Key && xdrag.Code == code) || XCo(d.Key, code).HasPending;
+
+        public void ToggleExtras(DisplayInfo d)
+        {
+            if (d == null || !d.HasExtras || Compact) return;
+            if (!expanded.Remove(d.Key))
+            {
+                expanded.Add(d.Key);
+                if (d.ExtraValues == null) ExtrasOpened?.Invoke(d);
+            }
+            Measure();
+            sc.Fit();
+            Invalidate();
+        }
+
+        Coalescer XCo(string key, byte code)
+        {
+            var k = Tuple.Create(key, code);
+            if (!xco.TryGetValue(k, out var c)) xco[k] = c = new Coalescer { IntervalMs = ExtrasDragMs };
+            return c;
+        }
+
+        void SetExtra(DisplayInfo d, byte code, int pct)
+        {
+            var v = d.ExtraValues;
+            if (v == null) return;
+            pct = DisplayMath.Clamp(pct);
+            uint max = code == DdcCapabilities.VcpContrast ? v.ContrastMax : v.SharpnessMax;
+            int cur = code == DdcCapabilities.VcpContrast ? v.Contrast : v.Sharpness;
+            if (max == 0 || cur < 0 || cur == pct) return;
+            if (code == DdcCapabilities.VcpContrast) v.Contrast = pct; else v.Sharpness = pct;
+            Invalidate();
+            var sent = XCo(d.Key, code).Push(pct, Now);
+            if (sent != null) VcpChanged?.Invoke(d, code, DisplayExtrasValues.ToRaw(sent.Value, max));
+            if (!tick.Enabled) tick.Start();
+        }
+
+        void SendExtra(string key, byte code, int pct)
+        {
+            var d = shown.Find(x => x.Key == key);
+            var v = d?.ExtraValues;
+            if (v == null) return;
+            uint max = code == DdcCapabilities.VcpContrast ? v.ContrastMax : v.SharpnessMax;
+            if (max > 0) VcpChanged?.Invoke(d, code, DisplayExtrasValues.ToRaw(pct, max));
+        }
+
+        void PickPreset(DisplayInfo d, int code)
+        {
+            if (d.ExtraValues == null) return;
+            d.ExtraValues.ColorPreset = code;
+            Invalidate();
+            VcpChanged?.Invoke(d, DdcCapabilities.VcpColorPreset, (uint)code);
         }
 
         public void SetInputs(string key, List<InputOption> inputs, int current)
@@ -175,8 +300,18 @@ namespace Minibar
                 if (v != null) Changed?.Invoke(d, v.Value);
                 if (c.HasPending) any = true;
             }
+            foreach (var kv in xco)
+            {
+                var c = kv.Value;
+                if (!c.HasPending) continue;
+                bool dragging = xdrag != null && xdrag.D.Key == kv.Key.Item1 && xdrag.Code == kv.Key.Item2;
+                bool fin = final || (!dragging && !wheelPending);
+                var v = fin ? c.Flush(Now) : c.Tick(Now);
+                if (v != null) SendExtra(kv.Key.Item1, kv.Key.Item2, v.Value);
+                if (c.HasPending) any = true;
+            }
             if (wheelPending && Now - lastWheelMs > 120) wheelPending = false;
-            if (!any && drag == null && !wheelPending) tick.Stop();
+            if (!any && drag == null && xdrag == null && !wheelPending) tick.Stop();
         }
 
         // ------------------------------------------------------------ drawing
@@ -188,6 +323,7 @@ namespace Minibar
             g.Clear(BackColor);
             sliders.Clear();
             pills.Clear();
+            xsliders.Clear();
             int w = ListW;
             if (shown.Count == 0)
             {
@@ -199,7 +335,7 @@ namespace Minibar
             int y = -sc.Value;
             foreach (var d in shown)
             {
-                var r = new Rectangle(0, y, w, CardPx);
+                var r = new Rectangle(0, y, w, CardHeight(d));
                 if (r.Bottom >= 0 && r.Y <= Height) DrawCard(g, d, r);
                 else sliders.Add(Tuple.Create(SliderHit(r), d));
                 y += r.Height + GapPx;
@@ -239,12 +375,28 @@ namespace Minibar
 
             // optional external input dropdown on the top-right (hidden on internal panels or unsupported monitors)
             int inputRightReserve = 0;
+            int pillsRight = r.Right - S(18);
+            if (d.HasExtras)
+            {
+                // "More display controls": a small chevron button, right beside the input pill
+                var mr = new Rectangle(pillsRight - S(28), top + S(16), S(28), S(28));
+                string mid = d.Key + "#more";
+                bool open = IsExpanded(d);
+                Theme.Fill(g, mr, hoverPill == mid ? Theme.BtnHover : Theme.Btn, S(7));
+                Theme.Stroke(g, new RectangleF(mr.X + 0.5f, mr.Y + 0.5f, mr.Width - 1, mr.Height - 1), Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.BtnEdge, S(7), Math.Max(1, s));
+                float cy = mr.Y + mr.Height / 2f;
+                if (open) DrawChevronUp(g, mr.X + mr.Width / 2f, cy, S(3.5f), Theme.Text);
+                else DrawChevron(g, mr.X + mr.Width / 2f, cy, S(3.5f), Theme.Sub);
+                pills.Add(Tuple.Create(mr, mid, d));
+                pillsRight = mr.X - S(6);
+                inputRightReserve = r.Right - S(18) - pillsRight + S(6);
+            }
             if (!d.Internal && d.Inputs != null && d.Inputs.Count > 1)
             {
                 var curOpt = d.Inputs.Find(o => o.Code == d.CurrentInput);
                 string inText = curOpt != null ? curOpt.Name : "Input";
                 int iw = Math.Min(S(155), TextW(g, inText, fDrop) + S(32));
-                var inpR = new Rectangle(r.Right - S(18) - iw, top + S(16), iw, S(28));
+                var inpR = new Rectangle(pillsRight - iw, top + S(16), iw, S(28));
                 string pid = d.Key + "#input";
                 bool hov = hoverPill == pid;
                 Theme.Fill(g, inpR, hov ? Theme.BtnHover : Theme.Btn, S(7));
@@ -253,7 +405,7 @@ namespace Minibar
                 TextRenderer.DrawText(g, inText, fDrop, new Rectangle(inpR.X + S(10), inpR.Y, inpR.Width - S(24), inpR.Height), Theme.Text, Ux.L);
                 DrawChevron(g, inpR.Right - S(15), inpR.Y + inpR.Height / 2f, S(3.5f), Theme.Sub);
                 pills.Add(Tuple.Create(inpR, pid, d));
-                inputRightReserve = iw + S(12);
+                inputRightReserve = r.Right - S(18) - inpR.X + S(12);
             }
 
             // name + Primary pill, then what kind of display it is
@@ -326,6 +478,65 @@ namespace Minibar
                     : "Brightness unavailable (" + why + ")" + (why == "DDC/CI" ? "  ·  turn on DDC/CI in the monitor's menu" : "");
                 TextRenderer.DrawText(g, msg, fSub, new Rectangle(t.X - S(8), t.Y - S(10), r.Right - S(18) - t.X, S(24)), Theme.Dim, Ux.L);
             }
+
+            if (IsExpanded(d)) DrawDrawer(g, d, r);
+        }
+
+        // Contrast and Sharpness sliders and the Color preset dropdown, under the brightness slider
+        void DrawDrawer(Graphics g, DisplayInfo d, Rectangle r)
+        {
+            int x0 = r.X + S(18), right = r.Right - S(18);
+            int top = r.Y + CardPx;
+            using (var p = new Pen(CardEdge.IsEmpty ? Theme.Track : CardEdge, Math.Max(1, s)))
+                g.DrawLine(p, x0, top, right, top);
+            var v = d.ExtraValues;
+            int y = top + S(6);
+            int labelW = S(110);
+            int ctrlX = x0 + labelW;
+
+            void Row(string label, Action<Rectangle> body)
+            {
+                var row = new Rectangle(x0, y, right - x0, S(DrawerRowH));
+                TextRenderer.DrawText(g, label, fLabel, new Rectangle(x0, row.Y, labelW - S(8), row.Height), Theme.Sub, Ux.L);
+                body(new Rectangle(ctrlX, row.Y, right - ctrlX, row.Height));
+                y += row.Height;
+            }
+            void Note(Rectangle c, string text) => TextRenderer.DrawText(g, text, fSub, c, Theme.Dim, Ux.L);
+
+            void Slider(Rectangle c, byte code, int pct)
+            {
+                if (v == null) { Note(c, "Reading…"); return; }
+                if (pct < 0) { Note(c, "Not available"); return; }
+                var t = new Rectangle(c.X + S(8), c.Y + c.Height / 2 - S(2), Math.Max(S(40), c.Width - S(8) - S(64)), S(4));
+                Theme.Fill(g, t, Theme.Track, t.Height / 2f);
+                float fx = t.X + t.Width * pct / 100f;
+                Theme.Fill(g, new RectangleF(t.X, t.Y, Math.Max(t.Height, fx - t.X), t.Height), Theme.Accent, t.Height / 2f);
+                bool hot = (xdrag != null && xdrag.D == d && xdrag.Code == code) || (xhover != null && xhover.D == d && xhover.Code == code);
+                var kc = new PointF(fx, t.Y + t.Height / 2f);
+                Theme.Disc(g, kc, S(9), Theme.Knob);
+                if (Theme.Hairline != Color.Empty) using (var kp = new Pen(Theme.Hairline, Math.Max(1, s))) g.DrawEllipse(kp, kc.X - S(9), kc.Y - S(9), S(18), S(18));
+                Theme.Disc(g, kc, hot ? S(6) : S(5), Theme.Accent);
+                TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(c.Right - S(52), t.Y - S(10), S(52), S(24)), Theme.Text, Ux.R);
+                xsliders.Add(new XSlider { Hit = new Rectangle(t.X - S(10), t.Y - S(12), t.Width + S(20), t.Height + S(24)), Track = t, D = d, Code = code });
+            }
+
+            if (d.Extras.Contrast) Row("Contrast", c => Slider(c, DdcCapabilities.VcpContrast, v?.Contrast ?? -1));
+            if (d.Extras.Sharpness) Row("Sharpness", c => Slider(c, DdcCapabilities.VcpSharpness, v?.Sharpness ?? -1));
+            if (d.Extras.HasPresets) Row("Color preset", c =>
+            {
+                if (v == null) { Note(c, "Reading…"); return; }
+                if (v.ColorPreset < 0) { Note(c, "Not available"); return; }
+                var cur = DdcCapabilities.PresetOptions(d.Extras.ColorPresets, v.ColorPreset).Find(o => o.Code == v.ColorPreset);
+                string text = cur?.Name ?? "Custom";
+                int pw = Math.Min(c.Width, Math.Max(S(96), TextW(g, text, fDrop) + S(32)));
+                var pr = new Rectangle(c.X, c.Y + (c.Height - S(26)) / 2, pw, S(26));
+                string pid = d.Key + "#preset";
+                Theme.Fill(g, pr, hoverPill == pid ? Theme.BtnHover : Theme.Btn, S(7));
+                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1), Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.BtnEdge, S(7), Math.Max(1, s));
+                TextRenderer.DrawText(g, text, fDrop, new Rectangle(pr.X + S(9), pr.Y, pr.Width - S(22), pr.Height), Theme.Text, Ux.L);
+                DrawChevron(g, pr.Right - S(13), pr.Y + pr.Height / 2f, S(3.2f), Theme.Sub);
+                pills.Add(Tuple.Create(pr, pid, d));
+            });
         }
 
         // the tray flyout's row: name, then the slider and its percentage (or why there's none)
@@ -363,6 +574,49 @@ namespace Minibar
             using (var p = new Pen(c, Math.Max(1.3f, s * 1.3f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 g.DrawLines(p, new[] { new PointF(cx - r, cy - r * 0.4f), new PointF(cx, cy + r * 0.5f), new PointF(cx + r, cy - r * 0.4f) });
         }
+
+        void DrawChevronUp(Graphics g, float cx, float cy, float r, Color c)
+        {
+            using (var p = new Pen(c, Math.Max(1.3f, s * 1.3f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                g.DrawLines(p, new[] { new PointF(cx - r, cy + r * 0.4f), new PointF(cx, cy - r * 0.5f), new PointF(cx + r, cy + r * 0.4f) });
+        }
+
+        void OpenPresetMenu(DisplayInfo d, Rectangle anchor, string trigger)
+        {
+            if (d.ExtraValues == null || d.Extras == null) return;
+            var entries = new List<PopupItem>();
+            foreach (var opt in DdcCapabilities.PresetOptions(d.Extras.ColorPresets, d.ExtraValues.ColorPreset))
+            {
+                var cur = opt;
+                entries.Add(new PopupItem { Text = cur.Name, Selected = cur.Code == d.ExtraValues.ColorPreset, Click = () => PickPreset(d, cur.Code) });
+            }
+            var m = new PopupMenu(s, entries, maxVisibleRows: 8, minWidthPx: Math.Max(anchor.Width, S(120)));
+            m.FormClosed += (o, e) => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => m.Dispose())); } catch { } };
+            m.OpenAt(this, anchor, trigger);
+        }
+
+        XSlider XSliderAt(Point p)
+        {
+            foreach (var h in xsliders) if (h.Hit.Contains(p)) return h;
+            return null;
+        }
+
+        static int XPct(XSlider x, int px) => DisplayMath.Clamp((int)Math.Round((px - x.Track.X) * 100.0 / Math.Max(1, x.Track.Width)));
+
+        void ShowTip(string pid, Rectangle at)
+        {
+            if (pid == tipFor) return;
+            tipFor = pid;
+            try
+            {
+                if (pid != null && pid.EndsWith("#more", StringComparison.Ordinal))
+                    tip.Show(IsExpandedKey(pid) ? "Fewer display controls" : "More display controls", this, at.X, at.Bottom + S(4), 2500);
+                else tip.Hide(this);
+            }
+            catch { }
+        }
+
+        bool IsExpandedKey(string pid) => expanded.Contains(pid.Substring(0, pid.Length - "#more".Length));
 
         Tuple<Rectangle, string, DisplayInfo> PillAt(Point p)
         {
@@ -404,9 +658,7 @@ namespace Minibar
 
         int PctAt(DisplayInfo d, int x)
         {
-            int i = shown.IndexOf(d);
-            var card = new Rectangle(0, -sc.Value + i * (CardPx + GapPx), ListW, CardPx);
-            var t = Track(card);
+            var t = Track(CardRect(d));
             return DisplayMath.Clamp((int)Math.Round((x - t.X) * 100.0 / Math.Max(1, t.Width)));
         }
 
@@ -422,6 +674,17 @@ namespace Minibar
                 if (PopupMenu.ShouldSwallowTrigger(this, pill.Item2)) return;
                 if (pill.Item2.EndsWith("#rate", StringComparison.Ordinal)) OpenRateMenu(pill.Item3, pill.Item1, pill.Item2);
                 else if (pill.Item2.EndsWith("#input", StringComparison.Ordinal)) OpenInputMenu(pill.Item3, pill.Item1, pill.Item2);
+                else if (pill.Item2.EndsWith("#preset", StringComparison.Ordinal)) OpenPresetMenu(pill.Item3, pill.Item1, pill.Item2);
+                else if (pill.Item2.EndsWith("#more", StringComparison.Ordinal)) { tipFor = null; ShowTip(null, Rectangle.Empty); ToggleExtras(pill.Item3); }
+                return;
+            }
+            var x = XSliderAt(e.Location);
+            if (x != null)
+            {
+                xdrag = x;
+                Capture = true;
+                SetExtra(x.D, x.Code, XPct(x, e.X));
+                Invalidate();
                 return;
             }
             var d = SliderAt(e.Location);
@@ -437,13 +700,19 @@ namespace Minibar
             base.OnMouseMove(e);
             if (sc.MouseMove(e)) return;
             if (drag != null) { SetPct(drag, PctAt(drag, e.X)); return; }
-            var p = PillAt(e.Location)?.Item2;
+            if (xdrag != null) { SetExtra(xdrag.D, xdrag.Code, XPct(xdrag, e.X)); return; }
+            var ph = PillAt(e.Location);
+            var p = ph?.Item2;
             var h = p == null ? SliderAt(e.Location) : null;
-            if (p != hoverPill || h != hoverSlider)
+            var xh = p == null && h == null ? XSliderAt(e.Location) : null;
+            bool xChanged = (xh?.D) != (xhover?.D) || (xh?.Code ?? 0) != (xhover?.Code ?? 0);
+            if (p != hoverPill || h != hoverSlider || xChanged)
             {
                 hoverPill = p;
                 hoverSlider = h;
-                Cursor = (p != null || h != null) ? Cursors.Hand : Cursors.Default;
+                xhover = xh;
+                Cursor = (p != null || h != null || xh != null) ? Cursors.Hand : Cursors.Default;
+                ShowTip(p, ph?.Item1 ?? Rectangle.Empty);
                 Invalidate();
             }
         }
@@ -452,6 +721,15 @@ namespace Minibar
         {
             base.OnMouseUp(e);
             if (sc.MouseUp(e)) return;
+            if (xdrag != null)
+            {
+                SetExtra(xdrag.D, xdrag.Code, XPct(xdrag, e.X));
+                xdrag = null;
+                Capture = false;
+                Pump(true);   // the exact final value, always
+                Invalidate();
+                return;
+            }
             if (drag == null) return;
             SetPct(drag, PctAt(drag, e.X));
             drag = null;
@@ -465,16 +743,19 @@ namespace Minibar
             base.OnMouseCaptureChanged(e);
             sc.CaptureLost();
             if (drag != null && !Capture) { drag = null; Pump(true); Invalidate(); }
+            if (xdrag != null && !Capture) { xdrag = null; Pump(true); Invalidate(); }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             sc.Leave();
-            if ((hoverSlider != null || hoverPill != null) && drag == null)
+            ShowTip(null, Rectangle.Empty);
+            if ((hoverSlider != null || hoverPill != null || xhover != null) && drag == null && xdrag == null)
             {
                 hoverSlider = null;
                 hoverPill = null;
+                xhover = null;
                 Cursor = Cursors.Default;
                 Invalidate();
             }
@@ -493,6 +774,17 @@ namespace Minibar
                 int step = (int)Math.Round(e.Delta / 120.0 * 5);
                 if (step == 0) step = Math.Sign(e.Delta);
                 SetPct(d, Math.Max(0, d.Brightness) + step);
+                return;
+            }
+            var x = XSliderAt(e.Location);
+            if (x != null && x.D.ExtraValues != null)
+            {
+                wheelPending = true;
+                lastWheelMs = (int)Now;
+                int step = (int)Math.Round(e.Delta / 120.0 * 5);
+                if (step == 0) step = Math.Sign(e.Delta);
+                int cur = x.Code == DdcCapabilities.VcpContrast ? x.D.ExtraValues.Contrast : x.D.ExtraValues.Sharpness;
+                SetExtra(x.D, x.Code, Math.Max(0, cur) + step);
                 return;
             }
             sc.Wheel(e.Delta, S(60));
@@ -531,11 +823,19 @@ namespace Minibar
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { tick.Dispose(); sc.Dispose(); }
+            if (disposing) { tick.Dispose(); sc.Dispose(); tip.Dispose(); }
             base.Dispose(disposing);
         }
 
         // for the tests
         public void DragForTest(DisplayInfo d, int pct, bool up) { drag = d; SetPct(d, pct); if (up) { drag = null; Pump(true); } }
+        public void DragExtraForTest(DisplayInfo d, byte code, int pct, bool up)
+        {
+            xdrag = new XSlider { D = d, Code = code };
+            SetExtra(d, code, pct);
+            if (up) { xdrag = null; Pump(true); }
+        }
+        public void PumpForTest() => Pump(false);
+        public void PickPresetForTest(DisplayInfo d, int code) => PickPreset(d, code);
     }
 }

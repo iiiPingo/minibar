@@ -26,6 +26,10 @@ namespace Minibar
         public List<InputOption> Inputs = new List<InputOption>();
         public int CurrentInput = -1;
         public string DevicePath;
+        public DisplayExtrasCaps Extras;          // Contrast / Sharpness / Color preset support, from the cached capabilities string (null = none)
+        public DisplayExtrasValues ExtraValues;   // read only when the drawer is opened; a fresh scan starts without them
+
+        public bool HasExtras => !Internal && Extras != null && Extras.Any;
 
         public DisplayInfo Clone() => new DisplayInfo
         {
@@ -35,7 +39,8 @@ namespace Minibar
             RefreshRates = RefreshRates != null ? new List<int>(RefreshRates) : new List<int>(),
             Inputs = Inputs != null ? new List<InputOption>(Inputs) : new List<InputOption>(),
             CurrentInput = CurrentInput,
-            DevicePath = DevicePath
+            DevicePath = DevicePath,
+            Extras = Extras?.Clone()
         };
     }
 
@@ -80,6 +85,7 @@ namespace Minibar
                             d.Inputs = new List<InputOption>(was.Inputs);
                             d.CurrentInput = was.CurrentInput;
                         }
+                        if (!d.Internal && d.Extras == null && was.Extras != null) d.Extras = was.Extras.Clone();
                     }
                     merged.Add(d);
                 }
@@ -232,6 +238,12 @@ namespace Minibar
             if (d == null) return;
             d.Inputs = opts != null ? new List<InputOption>(opts) : new List<InputOption>();
             d.CurrentInput = current;
+        }
+
+        public void SetExtrasCaps(string key, DisplayExtrasCaps caps)
+        {
+            var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (d != null && !d.Internal) d.Extras = caps?.Clone();
         }
 
         public void SetRate(string key, int hz)
@@ -618,24 +630,67 @@ namespace Minibar
         }
 
         public static int CapsQueryCountForTest;
+        public static int VcpReadCountForTest;
 
-        public static List<InputOption> DdcReadCapabilitiesInputs(IntPtr hMon)
+        // the monitor's MCCS capabilities string (one slow query; the caller caches what it parses from it)
+        public static string DdcReadCapabilities(IntPtr hMon)
         {
             CapsQueryCountForTest++;
             try
             {
                 return WithPhysical(hMon, h =>
                 {
-                    if (!GetCapabilitiesStringLength(h, out uint len) || len < 4 || len > 16384) return new List<InputOption>();
+                    if (!GetCapabilitiesStringLength(h, out uint len) || len < 4 || len > 16384) return null;
                     var buf = new byte[len];
-                    if (!CapabilitiesRequestAndCapabilitiesReply(h, buf, len)) return new List<InputOption>();
+                    if (!CapabilitiesRequestAndCapabilitiesReply(h, buf, len)) return null;
                     int n = Array.IndexOf(buf, (byte)0);
                     if (n < 0) n = buf.Length;
-                    string caps = System.Text.Encoding.ASCII.GetString(buf, 0, n);
-                    return DdcCapabilities.ParseInputs(caps);
-                }, new List<InputOption>());
+                    return System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                }, null);
             }
-            catch (Exception ex) { Log.Crash(ex); return new List<InputOption>(); }
+            catch (Exception ex) { Log.Crash(ex); return null; }
+        }
+
+        public static List<InputOption> DdcReadCapabilitiesInputs(IntPtr hMon) => DdcCapabilities.ParseInputs(DdcReadCapabilities(hMon));
+
+        // any VCP code's current and maximum value (two tries: DDC/CI often misses the first request)
+        public static bool DdcReadVcp(IntPtr hMon, byte code, out uint cur, out uint max)
+        {
+            VcpReadCountForTest++;
+            uint c = 0, m = 0;
+            bool ok = false;
+            try
+            {
+                ok = WithPhysical(hMon, h =>
+                {
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        if (GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out c, out m)) return true;
+                        Thread.Sleep(40);
+                    }
+                    return false;
+                }, false);
+            }
+            catch (Exception ex) { Log.Crash(ex); ok = false; }
+            cur = c; max = m;
+            return ok;
+        }
+
+        public static bool DdcSetVcp(IntPtr hMon, byte code, uint value)
+        {
+            try
+            {
+                return WithPhysical(hMon, h =>
+                {
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        if (SetVCPFeature(h, code, value)) return true;
+                        Thread.Sleep(30);
+                    }
+                    return false;
+                }, false);
+            }
+            catch (Exception ex) { Log.Crash(ex); return false; }
         }
 
         public static int DdcReadCurrentInput(IntPtr hMon)
@@ -743,7 +798,10 @@ namespace Minibar
         readonly Dictionary<string, int> pendingSet = new Dictionary<string, int>();
         readonly Dictionary<string, int> pendingInput = new Dictionary<string, int>();
         readonly Dictionary<string, Slot> slots = new Dictionary<string, Slot>();   // worker thread only
-        readonly Dictionary<string, List<InputOption>> capsCache = new Dictionary<string, List<InputOption>>(StringComparer.OrdinalIgnoreCase);   // worker thread only
+        sealed class CapsEntry { public List<InputOption> Inputs; public DisplayExtrasCaps Extras; }
+        readonly Dictionary<string, CapsEntry> capsCache = new Dictionary<string, CapsEntry>(StringComparer.OrdinalIgnoreCase);   // worker thread only
+        readonly HashSet<string> pendingExtrasRead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<Tuple<string, byte>, uint> pendingVcp = new Dictionary<Tuple<string, byte>, uint>();
         Thread th;
         int scanGen;          // newest refresh asked for
         int doneGen;          // newest refresh the worker ran
@@ -757,7 +815,14 @@ namespace Minibar
         public Func<bool, List<DisplayNative.Found>> ScanHookForTest;
         public Func<string, int> BrightnessReadHookForTest;
         public Func<IntPtr, List<InputOption>> CapsReadHookForTest;
+        public Func<IntPtr, DisplayExtrasCaps> ExtrasCapsHookForTest;
+        public Func<string, byte, uint[]> VcpReadHookForTest;      // key, code -> { cur, max } or null
+        public Action<string, byte, uint> VcpWriteHookForTest;
 #pragma warning restore CS0649
+
+        public event Action<int, string, DisplayExtrasCaps> ExtrasCapsRead;   // gen, key, which extra controls it has
+        public event Action<string, DisplayExtrasValues> ExtrasRead;          // key, current values (drawer opened)
+        public event Action<string, byte, bool> VcpWritten;                   // key, code, ok
 
         public event Action<int, List<DisplayInfo>> Scanned;            // gen, displays (Reading state)
         public event Action<int, string, int, string> BrightnessRead;   // gen, key, percent or -1, why when -1
@@ -809,6 +874,24 @@ namespace Minibar
             wake.Set();
         }
 
+        // the drawer was opened: read the supported extra VCP codes (never from a scan, never from the tray flyout)
+        public void ReadExtras(string key)
+        {
+            if (key == null) return;
+            lock (gate) pendingExtrasRead.Add(key);
+            Ensure();
+            wake.Set();
+        }
+
+        // Contrast / Sharpness / Color preset write; only the newest value per screen and code is kept
+        public void SetVcp(string key, byte code, uint value)
+        {
+            if (key == null) return;
+            lock (gate) pendingVcp[Tuple.Create(key, code)] = value;
+            Ensure();
+            wake.Set();
+        }
+
         void Loop()
         {
             while (!stop)
@@ -821,17 +904,23 @@ namespace Minibar
                     {
                         // brightness writes first (the slider is what he's looking at), newest value only
                         KeyValuePair<string, int>? w = null, inp = null;
+                        KeyValuePair<Tuple<string, byte>, uint>? vcp = null;
+                        string xread = null;
                         int g;
                         bool doRatesInputs = false, doForceCaps = false;
                         lock (gate)
                         {
                             if (pendingSet.Count > 0) { var f = pendingSet.First(); pendingSet.Remove(f.Key); w = f; }
                             else if (pendingInput.Count > 0) { var f = pendingInput.First(); pendingInput.Remove(f.Key); inp = f; }
+                            else if (pendingVcp.Count > 0) { var f = pendingVcp.First(); pendingVcp.Remove(f.Key); vcp = f; }
+                            else if (pendingExtrasRead.Count > 0 && !quitWhenIdle) { xread = pendingExtrasRead.First(); pendingExtrasRead.Remove(xread); }
                             g = scanGen;
-                            if (g != doneGen && w == null && inp == null) { doRatesInputs = wantRatesAndInputs; doForceCaps = wantForceCaps; wantForceCaps = false; }
+                            if (g != doneGen && w == null && inp == null && vcp == null && xread == null) { doRatesInputs = wantRatesAndInputs; doForceCaps = wantForceCaps; wantForceCaps = false; }
                         }
                         if (w != null) { Write(w.Value.Key, w.Value.Value); continue; }
                         if (inp != null) { WriteInput(inp.Value.Key, inp.Value.Value); continue; }
+                        if (vcp != null) { WriteVcp(vcp.Value.Key.Item1, vcp.Value.Key.Item2, vcp.Value.Value); continue; }
+                        if (xread != null) { ReadExtrasNow(xread); continue; }
                         if (g != doneGen && !quitWhenIdle) { doneGen = g; RunScan(g, doRatesInputs, doForceCaps); continue; }
                         break;
                     }
@@ -885,11 +974,31 @@ namespace Minibar
                 FlushPendingWrites();
                 string key = d.Key;
                 if (!slots.TryGetValue(key, out var slot) || slot.Internal) continue;
-                string cacheKey = !string.IsNullOrEmpty(slot.DevicePath) ? slot.DevicePath : key;
-                if (forceCaps || !capsCache.TryGetValue(cacheKey, out var opts))
+                string cacheKey = CacheKey(key, slot);
+                if (forceCaps || !capsCache.TryGetValue(cacheKey, out var entry))
                 {
-                    opts = CapsReadHookForTest != null ? CapsReadHookForTest(slot.HMon) : Brightness.DdcReadCapabilitiesInputs(slot.HMon);
-                    capsCache[cacheKey] = opts ?? new List<InputOption>();
+                    // one capabilities query serves both the input list and the extra controls
+                    entry = new CapsEntry();
+                    if (CapsReadHookForTest != null || ExtrasCapsHookForTest != null)
+                    {
+                        entry.Inputs = CapsReadHookForTest?.Invoke(slot.HMon);
+                        entry.Extras = ExtrasCapsHookForTest?.Invoke(slot.HMon);
+                    }
+                    else
+                    {
+                        string caps = Brightness.DdcReadCapabilities(slot.HMon);
+                        try { entry.Inputs = DdcCapabilities.ParseInputs(caps); entry.Extras = DdcCapabilities.ParseExtras(caps); }
+                        catch (Exception ex) { Log.Crash(ex); }
+                    }
+                    entry.Inputs = entry.Inputs ?? new List<InputOption>();
+                    entry.Extras = entry.Extras ?? new DisplayExtrasCaps();
+                    capsCache[cacheKey] = entry;
+                }
+                var opts = entry.Inputs;
+                if (!Stale(g) && entry.Extras.Any)
+                {
+                    var xc = entry.Extras.Clone();
+                    post(() => ExtrasCapsRead?.Invoke(g, key, xc));
                 }
                 if (!Stale(g) && opts != null && opts.Count > 1)
                 {
@@ -959,6 +1068,54 @@ namespace Minibar
             try { ok = Brightness.DdcSetInput(s.HMon, code); }
             catch (Exception ex) { Log.Crash(ex); ok = false; }
             post(() => InputWritten?.Invoke(key, code, ok));
+        }
+
+        static string CacheKey(string key, Slot slot) => !string.IsNullOrEmpty(slot.DevicePath) ? slot.DevicePath : key;
+
+        void ReadExtrasNow(string key)
+        {
+            var v = new DisplayExtrasValues();
+            try
+            {
+                if (!slots.TryGetValue(key, out var slot) || slot.Internal || !capsCache.TryGetValue(CacheKey(key, slot), out var entry) || !entry.Extras.Any)
+                {
+                    v.Failed = true;
+                    return;
+                }
+                bool Read(byte code, out uint cur, out uint max)
+                {
+                    if (VcpReadHookForTest != null)
+                    {
+                        var r = VcpReadHookForTest(key, code);
+                        cur = r != null ? r[0] : 0; max = r != null ? r[1] : 0;
+                        return r != null;
+                    }
+                    return Brightness.DdcReadVcp(slot.HMon, code, out cur, out max);
+                }
+                int got = 0;
+                if (entry.Extras.Contrast && Read(DdcCapabilities.VcpContrast, out uint c, out uint cm) && cm > 0)
+                { v.ContrastMax = cm; v.Contrast = DisplayExtrasValues.ToPercent(c, cm); got++; }
+                if (entry.Extras.Sharpness && Read(DdcCapabilities.VcpSharpness, out uint sh, out uint sm) && sm > 0)
+                { v.SharpnessMax = sm; v.Sharpness = DisplayExtrasValues.ToPercent(sh, sm); got++; }
+                if (entry.Extras.HasPresets && Read(DdcCapabilities.VcpColorPreset, out uint p, out _))
+                { v.ColorPreset = (int)(p & 0xFF); got++; }
+                v.Failed = got == 0;
+            }
+            catch (Exception ex) { Log.Crash(ex); v.Failed = true; }
+            finally { post(() => ExtrasRead?.Invoke(key, v)); }
+        }
+
+        void WriteVcp(string key, byte code, uint value)
+        {
+            bool ok = false;
+            try
+            {
+                if (VcpWriteHookForTest != null) { VcpWriteHookForTest(key, code, value); ok = true; }
+                else if (NoHardwareWritesForTest) ok = true;
+                else if (slots.TryGetValue(key, out var s) && !s.Internal) ok = Brightness.DdcSetVcp(s.HMon, code, value);
+            }
+            catch (Exception ex) { Log.Crash(ex); ok = false; }
+            post(() => VcpWritten?.Invoke(key, code, ok));
         }
 
         // the tray flyout closed: send the brightness still waiting, then end the thread (a scan still going is dropped)

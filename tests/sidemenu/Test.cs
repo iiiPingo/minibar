@@ -50,6 +50,7 @@ static class SideTest
                 Stage1();
                 Stage2();
                 Fixes240();
+                MoreControls();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -57,6 +58,110 @@ static class SideTest
         }
         finally { try { Directory.Delete(home, true); } catch { } }
         return code;
+    }
+
+    // ---------------------------------------------------------------- More display controls: Contrast 0x12, Sharpness 0x87, Color preset 0x14
+    static void MoreControls()
+    {
+        Console.WriteLine("More display controls");
+        var c = DdcCapabilities.ParseExtras("(prot(monitor)type(lcd)model(X)cmds(01 02 03 0C E3 F3)vcp(02 04 05 08 10 12 14(01 05 08 0B 0E) 16 18 1A 60(0F 11 12) 87 DC(00 02))mccs_ver(2.1))");
+        Ok(c.Contrast && c.Sharpness && c.HasPresets && c.Any, "caps: 12, 87 and 14(...) found");
+        Ok(string.Join(",", c.ColorPresets.Select(o => o.Name)) == "sRGB,6500K,9300K,User 1", "presets get clean names, vendor code 0E skipped",
+            string.Join(",", c.ColorPresets.Select(o => o.Name)));
+        var none = DdcCapabilities.ParseExtras("(vcp(02 10 60(0F 12 87) DC(00 02)))");
+        Ok(!none.Contrast && !none.Sharpness && !none.Any, "12 and 87 inside another code's value list don't count");
+        Ok(!DdcCapabilities.ParseExtras("(vcp(10 14(05)))").Any, "a single color preset isn't worth a dropdown");
+        Ok(!DdcCapabilities.ParseExtras(null).Any && !DdcCapabilities.ParseExtras("garbage((").Any, "empty or broken caps: no extra controls");
+        Ok(DdcCapabilities.ParseExtras("(vcp(0210120487))").Contrast && DdcCapabilities.ParseExtras("(vcp(0210120487))").Sharpness, "run-together codes are read two digits at a time");
+        var opts = DdcCapabilities.PresetOptions(c.ColorPresets, 0x0E);
+        Ok(opts.Count == 5 && opts.Last().Name == "Custom", "current vendor preset gets a fallback label");
+        Ok(DdcCapabilities.PresetOptions(c.ColorPresets, 0x05).Count == 4, "known current preset adds nothing");
+        Ok(DisplayExtrasValues.ToPercent(40, 80) == 50 && DisplayExtrasValues.ToPercent(3, 10) == 30 && DisplayExtrasValues.ToPercent(200, 100) == 100 && DisplayExtrasValues.ToPercent(5, 0) == -1,
+            "continuous values normalized against the reported max");
+        Ok(DisplayExtrasValues.ToRaw(33, 10) == 3 && DisplayExtrasValues.ToRaw(100, 80) == 80 && DisplayExtrasValues.ToRaw(50, 255) == 128, "percent back to raw with Math.Round");
+
+        // the service: support comes from the one cached caps query, values only when asked
+        int capsCalls = 0, vcpReads = 0;
+        var writes = new List<string>();
+        var capsSeen = new System.Threading.ManualResetEventSlim(false);
+        var readDone = new System.Threading.ManualResetEventSlim(false);
+        var brightDone = new System.Threading.ManualResetEventSlim(false);
+        DisplayExtrasValues got = null;
+        using (var svc = new DisplayService(a => a()))
+        {
+            svc.ScanHookForTest = inc => new List<DisplayNative.Found> {
+                new DisplayNative.Found { Info = new DisplayInfo { Key = "D1", Name = "Ext" }, HMonitor = new IntPtr(1), DevicePath = "p1" },
+                new DisplayNative.Found { Info = new DisplayInfo { Key = "D2", Name = "Int", Internal = true }, HMonitor = new IntPtr(2), DevicePath = "p2" },
+            };
+            svc.BrightnessReadHookForTest = k => { if (k == "D2") brightDone.Set(); return 50; };
+            svc.CapsReadHookForTest = h => { capsCalls++; return new List<InputOption>(); };
+            svc.ExtrasCapsHookForTest = h => c;
+            svc.VcpReadHookForTest = (k, code) => { System.Threading.Interlocked.Increment(ref vcpReads); return code == 0x12 ? new uint[] { 40, 80 } : code == 0x87 ? new uint[] { 5, 10 } : new uint[] { 0x05, 0x0D }; };
+            svc.VcpWriteHookForTest = (k, code, v) => { lock (writes) writes.Add(k + ":" + code.ToString("X2") + "=" + v); };
+            svc.ExtrasCapsRead += (g, k, x) => capsSeen.Set();
+            svc.ExtrasRead += (k, v) => { got = v; readDone.Set(); };
+
+            svc.Refresh(false, false);
+            Ok(brightDone.Wait(3000), "tray refresh done");
+            System.Threading.Thread.Sleep(50);
+            Ok(capsCalls == 0 && !capsSeen.IsSet && vcpReads == 0, "tray refresh never touches caps or contrast/sharpness/preset");
+
+            svc.Refresh(true, false);
+            Ok(capsSeen.Wait(3000) && capsCalls == 1, "Displays page learns the extra controls from the same caps query");
+            System.Threading.Thread.Sleep(50);
+            Ok(vcpReads == 0, "no values read until the drawer opens");
+
+            svc.ReadExtras("D1");
+            Ok(readDone.Wait(3000) && got != null && got.Contrast == 50 && got.ContrastMax == 80 && got.Sharpness == 50 && got.ColorPreset == 0x05 && !got.Failed,
+                "drawer read: values normalized and cached");
+            readDone.Reset();
+            svc.ReadExtras("D2");
+            Ok(readDone.Wait(3000) && got.Failed && got.Contrast < 0, "built-in panel: nothing read");
+
+            svc.SetVcp("D1", 0x12, 60);
+            for (int i = 0; i < 60 && writes.Count == 0; i++) System.Threading.Thread.Sleep(20);
+            Ok(writes.Count == 1 && writes[0] == "D1:12=60", "SetVcp writes on the worker", string.Join(";", writes));
+        }
+
+        // the drawer
+        using (var list = new DisplayList(1f) { Size = new Size(700, 600) })
+        {
+            int opened = 0;
+            var sent = new List<string>();
+            list.ExtrasOpened += d => opened++;
+            list.VcpChanged += (d, code, raw) => sent.Add(code.ToString("X2") + "=" + raw);
+            Func<List<DisplayInfo>> make = () => new List<DisplayInfo> {
+                new DisplayInfo { Key = "D1", Name = "Ext", State = BrightState.Ok, Brightness = 50, Extras = c.Clone() },
+                new DisplayInfo { Key = "D2", Name = "Int", Internal = true, State = BrightState.Ok, Brightness = 50, Extras = c.Clone() },
+                new DisplayInfo { Key = "D3", Name = "Plain", State = BrightState.Ok, Brightness = 50 },
+            };
+            list.SetDisplays(make());
+            var d1 = list.Displays[0];
+            Ok(d1.HasExtras && !list.Displays[1].HasExtras && !list.Displays[2].HasExtras, "only the external monitor with support gets the chevron");
+            list.ToggleExtras(list.Displays[1]);
+            list.ToggleExtras(list.Displays[2]);
+            Ok(opened == 0, "internal and unsupported cards have no drawer");
+            list.ToggleExtras(d1);
+            Ok(opened == 1 && list.IsExpanded(d1), "opening the drawer asks for the values once");
+            list.SetExtraValues("D1", new DisplayExtrasValues { Contrast = 50, ContrastMax = 80, Sharpness = 50, SharpnessMax = 10, ColorPreset = 0x05 });
+            list.ToggleExtras(d1); list.ToggleExtras(d1);
+            Ok(opened == 1, "reopening uses the cached values");
+
+            list.DragExtraForTest(d1, 0x12, 60, false);
+            list.DragExtraForTest(d1, 0x12, 61, false);
+            list.DragExtraForTest(d1, 0x12, 63, false);
+            Ok(sent.Count == 1 && sent[0] == "12=48", "drag: first value at once, the rest rate-limited", string.Join(";", sent));
+            list.DragExtraForTest(d1, 0x12, 64, true);
+            Ok(sent.Last() == "12=51" && d1.ExtraValues.Contrast == 64, "release commits the exact final value", string.Join(";", sent));
+            list.PickPresetForTest(d1, 0x0B);
+            Ok(sent.Last() == "14=11" && d1.ExtraValues.ColorPreset == 0x0B, "color preset sends its code");
+
+            opened = 0;
+            list.SetDisplays(make());
+            Ok(opened == 1 && list.IsExpanded(list.Displays[0]), "a refresh re-reads an open drawer");
+            list.SetDisplays(new List<DisplayInfo> { new DisplayInfo { Key = "D1", Name = "Ext", State = BrightState.Ok, Brightness = 50 } });
+            Ok(list.Displays[0].HasExtras && list.IsExpanded(list.Displays[0]), "caps carried over a scan that hasn't read them yet");
+        }
     }
 
     // ---------------------------------------------------------------- Stage 1: Night dimming, Dim now, Sync, Hz pill, DDC/CI inputs
