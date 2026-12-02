@@ -1,5 +1,15 @@
-MINIBAR 2.5.0
+MINIBAR 2.5.1
 Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
+
+NEW IN 2.5.1: Tray brightness fixes & draggable popup
+- Opening the tray brightness popup the first time now switches straight from
+  "Reading brightness..." to your sliders as soon as each screen responds, and
+  Minibar warms up brightness levels quietly after starting in the tray.
+- The tray brightness popup now sits cleanly above the Windows 11 taskbar
+  (including when auto-hide taskbar is on) and expands upward as screens load.
+- You can drag the tray brightness popup by its Brightness header or empty
+  background space and Minibar remembers where you put it. Double-click the
+  Brightness header to snap it back above the taskbar.
 
 NEW IN 2.5.0: More display controls
 - Monitors that support it get a small arrow button next to their input pill on

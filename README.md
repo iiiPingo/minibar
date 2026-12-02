@@ -8,6 +8,7 @@ One window for the drink apps: **Echoa**, **Fizz**, **Juice**, **Pour** and **Pu
 - Back up and restore every app's settings in one zip.
 - Install button: anything not on this PC installs from GitHub in one click (so new users only need Minibar).
 - Fizz notice: what Fizz needs installed (PawnIO) and the anti-cheat note, with download links.
+- Tray brightness fixes (new in 2.5.1): first tray click updates live without sticking on "Reading brightness...", stays cleanly above the Windows 11 taskbar (including auto-hide), and can be dragged anywhere (double-click the header to reset).
 - More display controls (new in 2.5.0): an arrow next to a monitor's input pill opens Contrast, Sharpness and Color preset for monitors that support them, read only when you open it.
 - Night schedule, Dim now and Sync brightness (new in 2.4.0): dims every screen to your night level on a timer, one click Dim now, and one slider (or the laptop's brightness keys) for all screens. Plus Hz and input switchers per monitor, Update all, and Apply theme to all apps.
 - Brightness slider in the tray (new in 2.3.0, off by default): a tray icon that opens a small slider per screen, and Minibar can start with Windows hidden in the tray.
