@@ -7,10 +7,15 @@ NEW IN 2.4.0: Scheduled dimming, quick display controls & hub shortcuts
   Pick Instant, 15 min, or 30 min fade, set one night brightness or a different
   level per screen, and optionally pause while gaming or watching fullscreen videos.
   Moving any brightness slider manually pauses the schedule until the next cycle.
+  Inside the night window, turning it on, picking Instant, changing the times or
+  dragging Night brightness applies right away, and every screen goes to exactly
+  the night level, even if that's brighter than it was.
 - Dim now (side menu and Displays page): one click drops your screens to your
   night level; click again to restore the exact brightness each display had before.
 - Sync brightness (Displays page, when 2 or more screens are connected): one master
-  slider to adjust all displays together.
+  slider to adjust all displays together. The laptop's brightness keys and Windows
+  Quick Settings now move your other screens too, and the Displays page and tray
+  slider follow them right away.
 - Refresh rate switcher: monitors with multiple refresh rates show a clickable Hz
   pill on their card (tested safely before applying).
 - External input switcher: monitors that support DDC/CI input switching show an
@@ -19,9 +24,11 @@ NEW IN 2.4.0: Scheduled dimming, quick display controls & hub shortcuts
   one by one from the top of the Apps page (Pour is deferred if busy, Minibar
   updates itself last).
 - What's new preview: release summaries appear right on update cards with a Read
-  more toggle.
+  more toggle. What's new opens as a card inside the Minibar window.
 - Apply theme & colour to all apps (Settings): copy your current theme and accent
   colour to your installed drink apps in one click, or turn on Auto-sync.
+- Fixes: restoring Minibar from the tray no longer flashes white or black, and
+  clicking an open dropdown closes it instead of reopening it.
 - Copy debug info (Settings): copy Minibar, Windows, app versions, display summary
   and recent errors (with your Windows username hidden) to paste in Discord.
 

@@ -8,6 +8,7 @@ One window for the drink apps: **Echoa**, **Fizz**, **Juice**, **Pour** and **Pu
 - Back up and restore every app's settings in one zip.
 - Install button: anything not on this PC installs from GitHub in one click (so new users only need Minibar).
 - Fizz notice: what Fizz needs installed (PawnIO) and the anti-cheat note, with download links.
+- Night schedule, Dim now and Sync brightness (new in 2.4.0): dims every screen to your night level on a timer, one click Dim now, and one slider (or the laptop's brightness keys) for all screens. Plus Hz and input switchers per monitor, Update all, and Apply theme to all apps.
 - Brightness slider in the tray (new in 2.3.0, off by default): a tray icon that opens a small slider per screen, and Minibar can start with Windows hidden in the tray.
 - Memory page (new in 2.2.0): RAM in use, the 10 apps using the most memory with a Close button each, and a Clean RAM button (one admin prompt, shows how much was really freed).
 - Theme (new in 2.1.1, warmed up in 2.3.1): Dark (default), OLED (pure black) or Light (warm rose-clay light), switched live in Settings, title bar included.
@@ -37,7 +38,7 @@ dotnet build -c Release
 The setup carries the built Minibar.exe inside it, so build `src` first, then `dotnet build setup -c Release`.
 On Linux, `./build.sh` does both and writes the release files (zip, setup, exe) into `release/`.
 
-Side menu tests (safe to run on Windows, they use a temp folder): `dotnet build tests/sidemenu -c Release`, then `tests\sidemenu\bin\Release\net48\SideMenuTests.exe` (add `render <folder>` for pictures).
+Tests (all safe to run on Windows: they use a temp folder and never touch your screens): build `tests/sidemenu`, `tests/minibar` and `tests/setup` with `-c Release`, then run `SideMenuTests.exe` (add `render <folder>` for pictures), `MinibarTests.exe` and `SetupTests.exe` from their `bin\Release\net48` folders.
 
 ## Third-party
 
