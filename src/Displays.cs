@@ -101,16 +101,24 @@ namespace Minibar
             if (string.IsNullOrEmpty(key)) return;
             pct = DisplayMath.Clamp(pct);
             writes[key] = new WriteStamp { Pct = pct, TimeMs = nowMs };
+            // a short history, so the echo of an earlier step of a fast run of writes (Dim now, a drag) is still recognised
+            if (!recent.TryGetValue(key, out var h)) recent[key] = h = new List<WriteStamp>();
+            h.Add(new WriteStamp { Pct = pct, TimeMs = nowMs });
+            h.RemoveAll(x => nowMs - x.TimeMs > EchoWindowMs || x.TimeMs > nowMs);
+            if (h.Count > 32) h.RemoveRange(0, h.Count - 32);
             var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
             if (d != null && d.State == BrightState.Ok) d.Brightness = pct;
         }
 
-        public bool IsRecentWriteEcho(string key, int pct, long nowMs, int echoWindowMs = 600)
+        public const int EchoWindowMs = 600;
+        readonly Dictionary<string, List<WriteStamp>> recent = new Dictionary<string, List<WriteStamp>>(StringComparer.OrdinalIgnoreCase);
+
+        public bool IsRecentWriteEcho(string key, int pct, long nowMs, int echoWindowMs = EchoWindowMs)
         {
             if (string.IsNullOrEmpty(key)) return false;
-            if (!writes.TryGetValue(key, out var st)) return false;
-            long age = nowMs - st.TimeMs;
-            return age >= 0 && age < echoWindowMs && Math.Abs(pct - st.Pct) <= 2;
+            bool Near(WriteStamp st) { long age = nowMs - st.TimeMs; return age >= 0 && age < echoWindowMs && Math.Abs(pct - st.Pct) <= 2; }
+            if (writes.TryGetValue(key, out var last) && Near(last)) return true;
+            return recent.TryGetValue(key, out var h) && h.Any(Near);
         }
 
         public void ApplyExternalBrightness(string key, int pct)
@@ -118,6 +126,7 @@ namespace Minibar
             if (string.IsNullOrEmpty(key)) return;
             pct = DisplayMath.Clamp(pct);
             writes.Remove(key);
+            recent.Remove(key);
             var d = displays.Find(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
             if (d == null) return;
             d.State = BrightState.Ok;
@@ -125,18 +134,25 @@ namespace Minibar
             d.Brightness = pct;
         }
 
+        // The built-in panel's brightness changed outside Minibar (Fn keys, Quick Settings, Windows power plan): from
+        // WmiMonitorBrightnessEvent, the power-setting notification or the internal-panel poll. Only the built-in panel
+        // reports through WMI, so the target is always an Internal display (the instance name only picks between two
+        // built-in panels). Ignored: Minibar's own writes coming back (echo) and a value the store already has, so the
+        // three sources can report the same change without it being applied twice.
         public bool ProcessExternalWmiBrightness(string instanceName, int pct, long nowMs, bool syncEnabled,
             out DisplayInfo target, out List<KeyValuePair<string, int>> syncTargets)
         {
             target = null;
             syncTargets = new List<KeyValuePair<string, int>>();
             pct = DisplayMath.Clamp(pct);
-            target = (!string.IsNullOrEmpty(instanceName)
-                ? displays.Find(d => !string.IsNullOrEmpty(d.DevicePath) && Brightness.Matches(instanceName, d.DevicePath))
-                : null) ?? displays.Find(d => d.Internal);
+            var internals = displays.Where(d => d.Internal).ToList();
+            target = internals.Count > 1 && !string.IsNullOrEmpty(instanceName)
+                ? internals.Find(d => !string.IsNullOrEmpty(d.DevicePath) && Brightness.Matches(instanceName, d.DevicePath)) ?? internals[0]
+                : internals.FirstOrDefault();
             if (target == null) return false;
             string key = target.Key;
             if (IsRecentWriteEcho(key, pct, nowMs)) return false;
+            if (target.State == BrightState.Ok && target.Brightness == pct) return false;
             ApplyExternalBrightness(key, pct);
             target = displays.Find(d => string.Equals(d.Key, key, StringComparison.OrdinalIgnoreCase));
             if (syncEnabled)
@@ -710,6 +726,7 @@ namespace Minibar
         volatile bool stop, quitWhenIdle;
 
 #pragma warning disable CS0649
+        public static bool NoHardwareWritesForTest;   // test suites: never change a real screen's brightness
         public Func<bool, List<DisplayNative.Found>> ScanHookForTest;
         public Func<string, int> BrightnessReadHookForTest;
         public Func<IntPtr, List<InputOption>> CapsReadHookForTest;
@@ -894,6 +911,7 @@ namespace Minibar
 
         void Write(string key, int pct)
         {
+            if (NoHardwareWritesForTest) return;
             if (!slots.TryGetValue(key, out var s) || s.Dead || s.Method < 0) return;
             bool ok;
             try { ok = s.Method == 0 ? Brightness.WmiWrite(s.WmiInstance, pct) : Brightness.DdcWrite(s.HMon, s.Method, pct); }
@@ -952,7 +970,9 @@ namespace Minibar
                 ManagementEventWatcher w = null;
                 try
                 {
-                    var q = new WqlEventQuery("SELECT InstanceName, Brightness FROM WmiMonitorBrightnessEvent");
+                    // must be SELECT *: WqlEventQuery's parser throws "Invalid parameter" on a property list, so the
+                    // watcher never started (2.4.0 before this fix)
+                    var q = new WqlEventQuery(Query);
                     w = new ManagementEventWatcher(new ManagementScope(@"root\wmi"), q);
                     w.EventArrived += (o, e) =>
                     {
@@ -971,13 +991,18 @@ namespace Minibar
                         watcher = w;
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
                     try { w?.Dispose(); } catch { }
                     lock (gate) running = false;
+                    // once per run: a PC without the event (no built-in panel) fails every time; the poll covers it
+                    if (!loggedFailure) { loggedFailure = true; Log.Crash(new InvalidOperationException("WmiMonitorBrightnessEvent watcher did not start", ex)); }
                 }
             });
         }
+
+        public const string Query = "SELECT * FROM WmiMonitorBrightnessEvent";
+        static bool loggedFailure;
 
         public void Stop()
         {
@@ -996,6 +1021,90 @@ namespace Minibar
         {
             lock (gate) disposed = true;
             Stop();
+        }
+    }
+
+    // Fallback for laptops whose Fn keys don't raise WmiMonitorBrightnessEvent (common with hybrid GPUs): reads the
+    // built-in panel's WmiMonitorBrightness.CurrentBrightness on its own background thread, every PollMs while enabled,
+    // and right away on Poke() (the GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS notification). Internal panel only, through
+    // WMI: it never touches DDC/CI. Disabled = the thread sleeps without reading (no polling). Reports every value that
+    // differs from its last read; the DisplayStateStore decides whether it's a real outside change.
+    static class BrightnessPollRules
+    {
+        // zero polling when Sync is off and no brightness is on screen
+        public static bool ShouldPoll(bool syncOn, bool displaysPageOpen, bool flyoutOpen) => syncOn || displaysPageOpen || flyoutOpen;
+    }
+
+    sealed class InternalBrightnessPoller : IDisposable
+    {
+        public const int PollMs = 500;
+        readonly Action<Action> post;
+        readonly Func<Tuple<string, int>> read;
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
+        readonly object gate = new object();
+        Thread thread;
+        bool enabled, stop;
+        int last = -1;
+
+        public event Action<string, int> BrightnessRead;
+
+        // read: test hook (instance, percent; percent < 0 = nothing read)
+        public InternalBrightnessPoller(Action<Action> post, Func<Tuple<string, int>> read = null)
+        {
+            this.post = post;
+            this.read = read ?? (() => { int v = Brightness.WmiRead(null, out var inst); return Tuple.Create(inst, v); });
+        }
+
+        public bool Enabled
+        {
+            get { lock (gate) return enabled; }
+            set
+            {
+                lock (gate)
+                {
+                    if (enabled == value || stop) return;
+                    enabled = value;
+                    if (value) last = -1;   // a fresh start reports the current value once
+                    if (value && thread == null)
+                    {
+                        thread = new Thread(Loop) { IsBackground = true, Name = "Minibar internal brightness", Priority = ThreadPriority.BelowNormal };
+                        thread.Start();
+                    }
+                }
+                wake.Set();
+            }
+        }
+
+        public void Poke() { lock (gate) { if (!enabled) return; } wake.Set(); }
+
+        // one read, on the calling thread (tests, and the loop)
+        public bool ReadOnce()
+        {
+            Tuple<string, int> r;
+            try { r = read(); } catch { return false; }
+            if (r == null || r.Item2 < 0) return false;
+            int v = DisplayMath.Clamp(r.Item2);
+            lock (gate) { if (v == last) return false; last = v; }
+            post(() => BrightnessRead?.Invoke(r.Item1, v));
+            return true;
+        }
+
+        void Loop()
+        {
+            while (true)
+            {
+                bool on;
+                lock (gate) { if (stop) return; on = enabled; }
+                wake.WaitOne(on ? PollMs : Timeout.Infinite);
+                lock (gate) { if (stop) return; if (!enabled) continue; }
+                ReadOnce();
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (gate) { stop = true; enabled = false; }
+            try { wake.Set(); } catch { }
         }
     }
 }

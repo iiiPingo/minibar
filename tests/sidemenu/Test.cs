@@ -24,6 +24,8 @@ static class SideTest
     [STAThread]
     static int Main(string[] args)
     {
+        MainWindow.LiveBrightnessSources = false;      // never read the real built-in panel into fake displays
+        DisplayService.NoHardwareWritesForTest = true; // never change a real screen
         home = Path.Combine(Path.GetTempPath(), "mbside-" + Guid.NewGuid().ToString("N").Substring(0, 6));
         Environment.SetEnvironmentVariable("MINIBAR_DATA", Path.Combine(home, "data"));
         Directory.CreateDirectory(Settings.Dir);
@@ -396,6 +398,44 @@ static class SideTest
             Ok(w.DisplaysForTest.Displays[1].Brightness == 58 && w.DisplaysForTest.Displays[0].Brightness == 58
                 && fly.ListForTest.Displays[0].Brightness == 58 && fly.ListForTest.Displays[1].Brightness == 58,
                 "external laptop brightness key event updates Displays + Tray immediately and syncs external display when Sync is on");
+
+            // 7. Fallback detector (500 ms poll / power-setting notification) for Fn keys that raise no WMI event
+            Ok(!BrightnessPollRules.ShouldPoll(false, false, false) && BrightnessPollRules.ShouldPoll(true, false, false)
+                && BrightnessPollRules.ShouldPoll(false, true, false) && BrightnessPollRules.ShouldPoll(false, false, true),
+                "internal-panel poll runs only with Sync on, the Displays page open or the tray flyout open");
+            Ok(WmiBrightnessWatcher.Query == "SELECT * FROM WmiMonitorBrightnessEvent" && new System.Management.WqlEventQuery(WmiBrightnessWatcher.Query) != null,
+                "WMI brightness event query parses (a property list made WqlEventQuery throw)");
+            w.SetDisplaysForTest(FakeDisplays());
+            w.ToggleSyncForTest(true);
+            var inDisp = w.DispStateForTest.Displays.First(d => d.Internal);
+            string extKey = w.DisplaysForTest.Displays[0].Key, inKey = inDisp.Key;
+            int panel = 35;
+            var fp = w.UseFakePollerForTest(() => Tuple.Create(@"DISPLAY\AUO7DB2\5&226d7c69&1&UID803073_0", panel));
+            int Ext() => w.DisplaysForTest.Displays.First(d => d.Key == extKey).Brightness;
+            int Int() => w.DisplaysForTest.Displays.First(d => d.Key == inKey).Brightness;
+            void Poll() { fp.ReadOnce(); Application.DoEvents(); }
+            Poll();
+            Ok(Int() == 35 && Ext() == 62, "poll reading the level Minibar already knows changes nothing");
+            // Minibar's own fast writes (a drag): the echo of an earlier step must not snap the screens back
+            w.CommitBrightnessForTest(inDisp, 47);
+            w.CommitBrightnessForTest(w.DispStateForTest.Displays.First(d => d.Internal), 52);
+            panel = 47; Poll();
+            Ok(Int() == 52 && Ext() == 52, "poll ignores the echo of Minibar's own earlier write (" + Int() + "/" + Ext() + ")");
+            panel = 52; Poll();
+            Ok(Int() == 52 && Ext() == 52, "poll ignores the echo of Minibar's latest write");
+            // Fn key on a laptop with no WMI event: only the poll sees it
+            panel = 85; Poll();
+            Ok(Int() == 85 && Ext() == 85 && fly.ListForTest.Displays.First(d => d.Key == extKey).Brightness == 85
+                && fly.ListForTest.Displays.First(d => d.Key == inKey).Brightness == 85,
+                "poll catches an outside built-in change and syncs it to the external display, Displays + tray (" + Int() + "/" + Ext() + ")");
+            // the same change then also arriving as a WMI event / power notification is applied once, not twice
+            w.TriggerExternalWmiForTest(@"DISPLAY\AUO7DB2\5&226d7c69&1&UID803073_0", 85);
+            Ok(Int() == 85 && Ext() == 85, "a second source reporting the same change is ignored");
+            // Sync off: the built-in change shows, the external stays
+            w.ToggleSyncForTest(false);
+            panel = 30; Poll();
+            Ok(Int() == 30 && Ext() == 85, "with Sync off the outside change updates only the built-in display");
+            fp.Dispose();
         }
         finally { w.Dispose(); SideMenu.RunningHook = null; SideMenu.RefillPathHook = null; }
     }

@@ -264,6 +264,8 @@ static class Test
 
     static int Main(string[] args)
     {
+        MainWindow.LiveBrightnessSources = false;      // never read the real built-in panel
+        DisplayService.NoHardwareWritesForTest = true; // never change a real screen
         if (args.Length > 1 && args[0] == "e2e") return E2E(args[1]);
         if (args.Length > 1 && args[0] == "render") return Render(args[1]);
 
@@ -442,5 +444,11 @@ static class Test
         bool realKey = stStore.ProcessExternalWmiBrightness(@"DISPLAY\BOE0A1B\4&1&0&UID1_0", 80, 2000, true, out var wmiTgt, out var wmiSync);
         Ok(realKey && wmiTgt.Key == "INT" && wmiTgt.Brightness == 80 && wmiSync.Count == 1 && wmiSync[0].Key == "EXT" && wmiSync[0].Value == 80,
             "ProcessExternalWmiBrightness updates built-in and propagates synced target");
+        Ok(!stStore.ProcessExternalWmiBrightness(@"DISPLAY\BOE0A1B\4&1&0&UID1_0", 80, 5000, true, out _, out _),
+            "the same built-in level reported again (second source) is ignored");
+        bool otherInst = stStore.ProcessExternalWmiBrightness(@"DISPLAY\XYZ9999\1&2&3_0", 66, 6000, false, out var wmiTgt2, out var wmiSync2);
+        Ok(otherInst && wmiTgt2.Key == "INT" && wmiSync2.Count == 0, "an unmatched WMI instance name still maps to the built-in display (by Internal)");
+        stStore.RecordWrite("INT", 40, 7000); stStore.RecordWrite("INT", 45, 7050);
+        Ok(!stStore.ProcessExternalWmiBrightness(null, 40, 7200, true, out _, out _), "the echo of an earlier write in a fast run is ignored");
     }
 }

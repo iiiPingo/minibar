@@ -40,9 +40,18 @@ namespace Minibar
         readonly DisplayStateStore dispState = new DisplayStateStore();
         readonly Stopwatch brightClock = Stopwatch.StartNew();
         readonly NightSession nightSession = new NightSession();
-        Timer nightTimer, dimStepTimer, wmiSyncTick;
-        readonly Coalescer wmiSyncCo = new Coalescer();
+        Timer nightTimer, dimStepTimer;
         WmiBrightnessWatcher wmiWatcher;
+        InternalBrightnessPoller ipoll;
+        IntPtr powerNotify;
+        Tuple<string, int> pendingExternal;   // a built-in brightness change that came in while the displays were being read
+
+        // GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS: Windows tells the window when the display brightness setting moves
+        static readonly Guid VideoBrightnessGuid = new Guid("aded5e82-b909-4619-9949-f5d71dac0bcb");
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+        static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid powerSettingGuid, int flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+        static extern bool UnregisterPowerSettingNotification(IntPtr handle);
         bool pendingDimNow, pendingScheduleEval, windowClosing;
         WhatsNewOverlay whatsNew;
         readonly ToolTip tips = new ToolTip();
@@ -156,6 +165,13 @@ namespace Minibar
         {
             base.OnHandleCreated(e);
             Theme.ApplyTitleBar(Handle);   // dark / OLED / light caption (Win11)
+            try
+            {
+                if (powerNotify != IntPtr.Zero) UnregisterPowerSettingNotification(powerNotify);
+                var g = VideoBrightnessGuid;
+                powerNotify = RegisterPowerSettingNotification(Handle, ref g, 0 /* DEVICE_NOTIFY_WINDOW_HANDLE */);
+            }
+            catch { powerNotify = IntPtr.Zero; }
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -166,6 +182,16 @@ namespace Minibar
         protected override void WndProc(ref Message m)
         {
             // a screen plugged in or out, or its resolution / refresh rate / scale changed: update the Displays cards (bursts come together)
+            // the brightness setting moved (Fn keys, Quick Settings): read the built-in panel now instead of at the next poll
+            if (m.Msg == 0x0218 /* WM_POWERBROADCAST */ && m.WParam.ToInt64() == 0x8013 /* PBT_POWERSETTINGCHANGE */ && m.LParam != IntPtr.Zero)
+            {
+                try
+                {
+                    var g = (Guid)System.Runtime.InteropServices.Marshal.PtrToStructure(m.LParam, typeof(Guid));
+                    if (g == VideoBrightnessGuid) ipoll?.Poke();
+                }
+                catch { }
+            }
             if (m.Msg == 0x007E /* WM_DISPLAYCHANGE */ || m.Msg == 0x001A /* WM_SETTINGCHANGE */ || m.Msg == 0x02E0 /* WM_DPICHANGED */) DisplaysChanged();
             // the X, Alt+F4 or the title bar menu: stay in the tray while the brightness slider is on
             // (only these: the setup's WM_CLOSE, --exit, a self-update and the tray's Exit still quit)
@@ -262,8 +288,9 @@ namespace Minibar
             dispDebounce?.Stop();
             nightTimer?.Stop(); nightTimer?.Dispose();
             dimStepTimer?.Stop(); dimStepTimer?.Dispose();
-            wmiSyncTick?.Stop(); wmiSyncTick?.Dispose();
             wmiWatcher?.Dispose(); wmiWatcher = null;
+            ipoll?.Dispose(); ipoll = null;
+            if (powerNotify != IntPtr.Zero) { try { UnregisterPowerSettingNotification(powerNotify); } catch { } powerNotify = IntPtr.Zero; }
             PopupMenu.CloseCurrent();
             whatsNew?.CloseCard();
             dsvc?.Dispose();
@@ -539,6 +566,7 @@ namespace Minibar
                 {
                     if (pendingDimNow) { pendingDimNow = false; ApplyDimNowToggle(); }
                     if (pendingScheduleEval) { pendingScheduleEval = false; EvaluateNightSchedule(); }
+                    if (pendingExternal != null) { var pe = pendingExternal; pendingExternal = null; OnExternalWmiBrightness(pe.Item1, pe.Item2); }
                 }
             };
             dsvc.InputsRead += (g, key, opts, cur) =>
@@ -593,8 +621,6 @@ namespace Minibar
                 dispDebounce.Stop();
                 if (page == DisplaysPage && Visible && WindowState != FormWindowState.Minimized) RefreshDisplays(true); else dispStale = true;
             };
-            wmiSyncTick = new Timer { Interval = 30 };
-            wmiSyncTick.Tick += (o, e) => PumpWmiSync(false);
             RelayoutDisplays();
         }
 
@@ -602,9 +628,16 @@ namespace Minibar
         {
             try
             {
-                if (windowClosing) { wmiWatcher?.Stop(); return; }
-                bool need = st.SyncBrightness || (Visible && WindowState != FormWindowState.Minimized) || (flyout != null && flyout.Visible);
-                if (need)
+                if (windowClosing) { wmiWatcher?.Stop(); if (ipoll != null) ipoll.Enabled = false; return; }
+                bool open = Visible && WindowState != FormWindowState.Minimized;
+                bool flyoutOpen = flyout != null && flyout.Visible;
+                if (!LiveBrightnessSources)   // tests: never read the real panel; only drive an injected fake poller
+                {
+                    if (ipoll != null) ipoll.Enabled = BrightnessPollRules.ShouldPoll(st.SyncBrightness, open && page == DisplaysPage, flyoutOpen);
+                    return;
+                }
+                // the event watcher: cheap (no polling), so also while the window is open on any page
+                if (st.SyncBrightness || open || flyoutOpen)
                 {
                     if (wmiWatcher == null)
                     {
@@ -613,54 +646,63 @@ namespace Minibar
                     }
                     wmiWatcher.Start();
                 }
-                else
+                else wmiWatcher?.Stop();
+
+                // the poll fallback: only while Sync is on or the brightness is on screen (Displays page, tray flyout)
+                bool poll = BrightnessPollRules.ShouldPoll(st.SyncBrightness, open && page == DisplaysPage, flyoutOpen);
+                if (poll && ipoll == null)
                 {
-                    wmiWatcher?.Stop();
+                    ipoll = new InternalBrightnessPoller(Ui);
+                    ipoll.BrightnessRead += (inst, pct) => OnExternalWmiBrightness(inst, pct);
                 }
+                if (ipoll != null) ipoll.Enabled = poll;
             }
-            catch { }
+            catch (Exception ex) { Log.Crash(ex); }
+        }
+
+        // The built-in panel's brightness, from any of the three sources (event, power notification, poll). The store drops
+        // echoes and repeats; a real change updates Displays + tray, goes to every other screen when Sync is on (DisplayService
+        // keeps only the newest value per screen, so slow DDC/CI never builds a backlog), and counts as a manual change
+        // (clears Dim now, pauses the Night schedule for this cycle).
+        public static bool LiveBrightnessSources = true;
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (powerNotify != IntPtr.Zero) { try { UnregisterPowerSettingNotification(powerNotify); } catch { } powerNotify = IntPtr.Zero; }
+            if (!RecreatingHandle)
+            {
+                wmiWatcher?.Dispose(); wmiWatcher = null;
+                ipoll?.Dispose(); ipoll = null;
+            }
+            base.OnHandleDestroyed(e);
         }
 
         void OnExternalWmiBrightness(string inst, int pct)
         {
             try
             {
-                if (dispState.Displays.Count == 0) { RefreshDisplaysQuick(); return; }
+                if (dispState.Displays.Count == 0 || dispState.Displays.Any(d => d.Internal && d.State == BrightState.Reading))
+                {
+                    pendingExternal = Tuple.Create(inst, pct);   // picked up when the reads finish
+                    if (dispState.Displays.Count == 0) RefreshDisplaysQuick();
+                    return;
+                }
                 long nowMs = brightClock.ElapsedMilliseconds;
                 if (!dispState.ProcessExternalWmiBrightness(inst, pct, nowMs, st.SyncBrightness, out var target, out var syncTargets))
                     return;
 
                 dlist?.ApplyBrightnessDisplay(target.Key, target.Brightness);
                 flyout?.SyncBrightness(target.Key, target.Brightness, null);
-
-                if (st.SyncBrightness && syncTargets.Count > 0)
-                {
-                    int? pushed = wmiSyncCo.Push(pct, nowMs);
+                if (st.SyncBrightness)
                     foreach (var kv in syncTargets)
                     {
+                        dsvc?.Set(kv.Key, kv.Value);
                         dlist?.ApplyBrightnessDisplay(kv.Key, kv.Value);
                         flyout?.SyncBrightness(kv.Key, kv.Value, null);
-                        if (pushed != null) dsvc?.Set(kv.Key, pushed.Value);
                     }
-                    if (wmiSyncCo.HasPending && wmiSyncTick != null && !wmiSyncTick.Enabled) wmiSyncTick.Start();
-                    OnUserBrightnessChange(target, pct);
-                }
+                OnUserBrightnessChange(target, pct);
             }
             catch (Exception ex) { Log.Crash(ex); }
-        }
-
-        void PumpWmiSync(bool final)
-        {
-            if (!wmiSyncCo.HasPending) { wmiSyncTick?.Stop(); return; }
-            long nowMs = brightClock.ElapsedMilliseconds;
-            var v = final ? wmiSyncCo.Flush(nowMs) : wmiSyncCo.Tick(nowMs);
-            if (v != null && st.SyncBrightness)
-            {
-                foreach (var d in dispState.Displays)
-                    if (!d.Internal && d.State == BrightState.Ok && d.Key != null)
-                        dsvc?.Set(d.Key, v.Value);
-            }
-            if (!wmiSyncCo.HasPending) wmiSyncTick?.Stop();
         }
 
         void OnBrightnessPreview(DisplayInfo source, int pct)
@@ -1974,6 +2016,7 @@ namespace Minibar
             whatsNew?.CloseCard();
             page = i;
             for (int k = 0; k < pagePanels.Count; k++) pagePanels[k].Visible = k == i;
+            UpdateWmiWatcher();   // the internal-panel poll runs on the Displays page (or with Sync on)
             if (i == 1) { RefreshBackups(); UpdateCheckedText(); }
             if (i == DisplaysPage && dispStale) RefreshDisplays(false);
             MemoryTimer();
@@ -2115,6 +2158,17 @@ namespace Minibar
         public void ToggleNightScheduleForTest(bool on) { nightToggle.On = on; st.NightDim = on; if (on) StartNightSchedule(); else StopNightSchedule(); RelayoutDisplays(); }
         public void ToggleSyncForTest(bool on) { syncToggle.On = on; st.SyncBrightness = on; UpdateWmiWatcher(); RelayoutDisplays(); }
         public void TriggerExternalWmiForTest(string inst, int pct) => OnExternalWmiBrightness(inst, pct);
+        public InternalBrightnessPoller PollerForTest => ipoll;
+        public void CommitBrightnessForTest(DisplayInfo d, int pct) => OnUserBrightnessCommit(d, pct);
+        // swap in a poller with a fake panel read, wired the same way as the real one
+        public InternalBrightnessPoller UseFakePollerForTest(Func<Tuple<string, int>> read)
+        {
+            ipoll?.Dispose();
+            ipoll = new InternalBrightnessPoller(Ui, read);
+            ipoll.BrightnessRead += (inst, pct) => OnExternalWmiBrightness(inst, pct);
+            return ipoll;
+        }
+        public NightSession NightForTest => nightSession;
         public AppInfo SelfForTest => self;
         public UpdateList UpdatesForTest => ulist;
         public FlatBtn AppsUpdateAllBtnForTest => appsUpdateAllBtn;
