@@ -1,5 +1,12 @@
-MINIBAR 2.5.1
+MINIBAR 2.5.2
 Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
+
+NEW IN 2.5.2: Tell identical screens apart in the tray
+- The tray brightness popup now shows how each external screen is connected
+  (HDMI, DisplayPort and so on), so two monitors of the same model no longer
+  look alike. A USB-C cable usually shows as DisplayPort, as on the Displays page.
+- Two of the same model on the same kind of connection are also numbered
+  (#1, #2) from left to right. The built-in screen has no tag.
 
 NEW IN 2.5.1: Tray brightness fixes & draggable popup
 - Opening the tray brightness popup the first time now switches straight from

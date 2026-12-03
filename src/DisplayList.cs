@@ -542,11 +542,22 @@ namespace Minibar
             });
         }
 
-        // the tray flyout's row: name, then the slider and its percentage (or why there's none)
+        // the tray flyout's row: name (and an external screen's connection tag), then the slider and its percentage (or why there's none)
         void DrawRow(Graphics g, DisplayInfo d, Rectangle r)
         {
             int x0 = r.X + S(16);
-            TextRenderer.DrawText(g, d.Name, fRow, new Rectangle(x0, r.Y + S(8), r.Width - S(32), S(22)), Theme.Text, Ux.L);
+            int nameRight = r.Right - S(16);
+            string tag = DisplayMath.TrayTag(d, shown);
+            if (tag != null)
+            {
+                int tw = TextW(g, tag, fPill) + S(16);
+                var tr = new Rectangle(nameRight - tw, r.Y + S(9), tw, S(20));
+                Theme.Fill(g, tr, Theme.Pill, S(6));
+                if (Theme.Hairline != Color.Empty) Theme.Stroke(g, new RectangleF(tr.X + 0.5f, tr.Y + 0.5f, tr.Width - 1, tr.Height - 1), Theme.Hairline, S(6), Math.Max(1, s));
+                TextRenderer.DrawText(g, tag, fPill, tr, Theme.Sub, Ux.C);
+                nameRight = tr.X - S(8);   // a long name ends in "…" before the tag
+            }
+            TextRenderer.DrawText(g, d.Name, fRow, new Rectangle(x0, r.Y + S(8), nameRight - x0, S(22)), Theme.Text, Ux.L);
             var t = Track(r);
             if (d.State == BrightState.Ok)
             {

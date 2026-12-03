@@ -318,6 +318,23 @@ namespace Minibar
             if (friendly.Length > 0 && !friendly.Equals("Generic PnP Monitor", StringComparison.OrdinalIgnoreCase)) return friendly;
             return internalPanel ? "Built-in display" : "Display " + index;
         }
+
+        // The tray popup's tag on an external screen: its connection ("HDMI", "DisplayPort"...). Screens with the same
+        // name on the same kind of connection also get "#1", "#2", counted left to right. null = no tag.
+        public static string TrayTag(DisplayInfo d, IEnumerable<DisplayInfo> all)
+        {
+            if (d == null || d.Internal) return null;
+            string conn = string.IsNullOrEmpty(d.Connection) ? null : d.Connection;
+            var twins = (all ?? Enumerable.Empty<DisplayInfo>())
+                .Where(x => x != null && !x.Internal && string.Equals(x.Name, d.Name, StringComparison.OrdinalIgnoreCase)
+                            && (string.IsNullOrEmpty(x.Connection) ? null : x.Connection) == conn)
+                .OrderBy(x => x.Bounds.X).ThenBy(x => x.Bounds.Y).ThenBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (twins.Count < 2) return conn;
+            int n = twins.FindIndex(x => string.Equals(x.Key, d.Key, StringComparison.OrdinalIgnoreCase)) + 1;
+            if (n == 0) return conn;
+            return conn == null ? "#" + n : conn + " #" + n;
+        }
     }
 
     // Rate limit for slider drags: the first value goes at once, then at most one every IntervalMs,

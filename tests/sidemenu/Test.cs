@@ -51,6 +51,7 @@ static class SideTest
                 Stage2();
                 Fixes240();
                 MoreControls();
+                TrayTags();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -1005,6 +1006,46 @@ static class SideTest
         new DisplayInfo { Key = @"\\.\DISPLAY4", Name = "Display 4", Width = 1280, Height = 1024, Hz = 75, Scale = 125, State = BrightState.Reading },
     };
 
+    // two screens of the same model on two cables, a same-cable pair, a long name and the built-in panel
+    static List<DisplayInfo> TwinDisplays()
+    {
+        DisplayInfo D(string key, string name, string conn, int x, int pct, bool internalPanel = false) => new DisplayInfo
+        { Key = key, Name = name, Connection = conn, Internal = internalPanel, Bounds = new Rectangle(x, 0, 2560, 1440), State = BrightState.Ok, Brightness = pct };
+        return new List<DisplayInfo>
+        {
+            D("T1", "Odyssey G50SF", "HDMI", 0, 18),
+            D("T2", "Odyssey G50SF", "DisplayPort", -2560, 18),
+            D("T3", "Built-in display", "Built-in", 2560, 28, true),
+            D("T4", "DELL S2721DGF", "DisplayPort", 8000, 40),
+            D("T5", "DELL S2721DGF", "DisplayPort", 5000, 40),
+            D("T6", "LG TV SSCR2 with a really long model name that runs on", "HDMI", 11000, 55),
+        };
+    }
+
+    // ---------------------------------------------------------------- connection tags on the tray popup's cards
+    static void TrayTags()
+    {
+        Console.WriteLine("Tray popup connection tags");
+        var all = TwinDisplays();
+        string Tag(string key) => DisplayMath.TrayTag(all.Find(d => d.Key == key), all);
+        Ok(Tag("T1") == "HDMI" && Tag("T2") == "DisplayPort", "same model on two cables: the connection tells them apart", Tag("T1") + " / " + Tag("T2"));
+        Ok(Tag("T3") == null, "the built-in display has no tag");
+        Ok(Tag("T5") == "DisplayPort #1" && Tag("T4") == "DisplayPort #2", "same model on the same kind of cable: numbered left to right", Tag("T5") + " / " + Tag("T4"));
+        Ok(Tag("T6") == "HDMI", "a screen with its own name is never numbered");
+        all.Reverse();
+        Ok(Tag("T5") == "DisplayPort #1" && Tag("T4") == "DisplayPort #2", "the numbers don't depend on the card order");
+        var unknown = new List<DisplayInfo> {
+            new DisplayInfo { Key = "U1", Name = "Same", Bounds = new Rectangle(0, 0, 10, 10) },
+            new DisplayInfo { Key = "U2", Name = "same", Connection = "", Bounds = new Rectangle(10, 0, 10, 10) },
+            new DisplayInfo { Key = "U3", Name = "Other" } };
+        Ok(DisplayMath.TrayTag(unknown[0], unknown) == "#1" && DisplayMath.TrayTag(unknown[1], unknown) == "#2" && DisplayMath.TrayTag(unknown[2], unknown) == null,
+            "unknown connection: twins get just a number, a single one nothing");
+        var store = new DisplayStateStore();
+        store.MergeScanned(TwinDisplays(), DateTime.UtcNow);
+        var snap = store.Snapshot();
+        Ok(DisplayMath.TrayTag(snap.Find(d => d.Key == "T4"), snap) == "DisplayPort #2", "the shared state the popup opens from keeps what the tag needs");
+    }
+
     static void Displays()
     {
         // scale
@@ -1646,6 +1687,16 @@ static class SideTest
                 {
                     fly.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
                     bmp.Save(Path.Combine(outDir, "11-flyout-" + Theme.ModeName(m) + ".png"));
+                }
+            }
+            using (var fly = new BrightnessFlyout(s) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) })
+            {
+                fly.ShowForTest(TwinDisplays(), false);
+                fly.Show(); Application.DoEvents();
+                using (var bmp = new Bitmap(fly.Width, fly.Height))
+                {
+                    fly.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    bmp.Save(Path.Combine(outDir, "11-flyout-twins-" + Theme.ModeName(m) + ".png"));
                 }
             }
             w.ShowPageForTest(1);
