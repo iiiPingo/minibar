@@ -313,7 +313,8 @@ namespace Minibar
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             if (flyout != null) { flyout.Dispose(); flyout = null; }
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-            st.Window = WindowState == FormWindowState.Maximized ? new Rectangle(b.Location, new Size(-b.Width, -b.Height)) : b;
+            // never save the spot Windows parks minimized windows on: keep the last good one
+            if (!TrayRules.Parked(b)) st.Window = WindowState == FormWindowState.Maximized ? new Rectangle(b.Location, new Size(-b.Width, -b.Height)) : b;
             st.Save();
         }
 
@@ -428,6 +429,14 @@ namespace Minibar
             inTray = false;
             if (!IsHandleCreated) CreateHandle();
             Theme.ApplyTitleBar(Handle);
+            // Still minimized (closed from the taskbar into the tray, or minimized to tray): Windows has to un-minimize it.
+            // Setting WindowState on a hidden window doesn't, so it stayed minimized, and WinForms then took the parked
+            // -32000 spot as the place to restore to, which put the window off every screen.
+            if (Native.IsIconic(Handle))
+            {
+                Native.ShowWindow(Handle, Native.SW_RESTORE);
+                max = WindowState == FormWindowState.Maximized;   // it comes back the way it was
+            }
             WindowState = max ? FormWindowState.Maximized : FormWindowState.Normal;
             Show();
             Invalidate(true);

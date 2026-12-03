@@ -1,5 +1,12 @@
-MINIBAR 2.5.2
+MINIBAR 2.5.3
 Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
+
+NEW IN 2.5.3: Open works after closing a minimized window
+- If you closed Minibar from the taskbar while it was minimized, or used
+  Minimize to tray, Open could do nothing, and the window could end up off
+  every screen with just a quick flash each time you tried. One click on Open
+  now brings it back where it was, maximized if it was maximized.
+- Minibar no longer saves an off-screen window position.
 
 NEW IN 2.5.2: Tell identical screens apart in the tray
 - The tray brightness popup now shows how each external screen is connected

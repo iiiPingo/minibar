@@ -52,6 +52,7 @@ static class SideTest
                 Fixes240();
                 MoreControls();
                 TrayTags();
+                TrayRestore();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -1020,6 +1021,55 @@ static class SideTest
             D("T5", "DELL S2721DGF", "DisplayPort", 5000, 40),
             D("T6", "LG TV SSCR2 with a really long model name that runs on", "HDMI", 11000, 55),
         };
+    }
+
+    // ---------------------------------------------------------------- 2.5.3: closed to the tray while minimized
+    static void TrayRestore()
+    {
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;   // needs real Windows window states
+        Console.WriteLine("Open from the tray after closing while minimized");
+        var st = Settings.Load();
+        st.Window = Rectangle.Empty; st.MinimizeToTray = false; st.BrightnessTray = false;
+        var w = new MainWindow(st);
+        var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        ((Timer)typeof(MainWindow).GetField("timer", flags).GetValue(w)).Stop();
+        void Settle() { for (int k = 0; k < 20; k++) { System.Threading.Thread.Sleep(15); Application.DoEvents(); } }
+        void Call(string m) { typeof(MainWindow).GetMethod(m, flags).Invoke(w, null); Settle(); }
+        void Sys(int cmd) { SendMessage(w.Handle, 0x0112 /* WM_SYSCOMMAND */, (IntPtr)cmd, IntPtr.Zero); Settle(); }
+        const int Min = 0xF020, Max = 0xF030, Restore = 0xF120;
+        bool OnScreen(Rectangle r) => Screen.AllScreens.Any(sc => sc.Bounds.IntersectsWith(r));
+        string Seen() => w.WindowState + " " + w.Bounds + ", restores to " + w.RestoreBounds;
+        try
+        {
+            w.Show(); Settle();
+            var home0 = w.Bounds;
+
+            Sys(Min); Call("HideToTray"); Call("RestoreFromTray");
+            Ok(w.Visible && w.WindowState == FormWindowState.Normal && w.Bounds == home0, "minimized, closed to the tray: one Open brings it back where it was", Seen());
+            Sys(Max); Sys(Restore);
+            Ok(w.WindowState == FormWindowState.Normal && w.Bounds == home0, "maximize and restore after that stays on screen", Seen());
+
+            Sys(Max); Sys(Min); Call("HideToTray"); Call("RestoreFromTray");
+            Ok(w.Visible && w.WindowState == FormWindowState.Maximized && OnScreen(w.Bounds), "a maximized window comes back maximized", Seen());
+            Sys(Restore);
+            Ok(w.WindowState == FormWindowState.Normal && w.Bounds == home0, "and restores to its old place", Seen());
+
+            st.MinimizeToTray = true;
+            Sys(Min);
+            Ok(!w.Visible, "minimize to tray hides it");
+            Call("RestoreFromTray");
+            Ok(w.Visible && w.WindowState == FormWindowState.Normal && w.Bounds == home0, "minimize to tray: one Open brings it back", Seen());
+            st.MinimizeToTray = false;
+
+            Sys(Min); Call("RestoreFromTray");
+            Ok(w.WindowState == FormWindowState.Normal && w.Bounds == home0, "opened again while minimized in the taskbar", Seen());
+
+            Sys(Min); Call("HideToTray"); Call("RestoreFromTray");
+            w.Close(); Settle();
+            Ok(OnScreen(st.Window) && Settings.Load().Window == st.Window, "the saved window position is on screen", st.Window.ToString());
+        }
+        catch (Exception ex) { Ok(false, "tray restore tests crashed", ex.ToString()); }
+        finally { w.Dispose(); }
     }
 
     // ---------------------------------------------------------------- connection tags on the tray popup's cards

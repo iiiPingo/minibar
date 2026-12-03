@@ -20,6 +20,8 @@ namespace Minibar
         public static bool IconShown(bool brightness, bool inTray) => brightness || inTray;
         // the X, Alt+F4 and Esc keep Minibar in the tray while the brightness slider is on (Exit really quits)
         public static bool CloseHides(bool brightness) => brightness;
+        // Windows moves a minimized window to -32000,-32000: no real screen is out there
+        public static bool Parked(Rectangle window) => window.X <= -30000 || window.Y <= -30000;
         public static bool StartHidden(string[] args, bool brightness) => brightness && args != null && args.Contains(HiddenArg, StringComparer.OrdinalIgnoreCase);
         public static bool WantsExit(string[] args) => args != null && args.Contains(ExitArg, StringComparer.OrdinalIgnoreCase);
 
