@@ -13,7 +13,7 @@ namespace Minibar
     {
         List<AppInfo> rows = new List<AppInfo>();
         public event Action<AppInfo, string> Act;
-        readonly Font fName, fSmall, fPill, fBtn, fChip, fLetter;
+        readonly Font fName, fSmall, fPill, fBtn, fChip, fLetter, fTag;
         readonly List<Tuple<Rectangle, string, AppInfo>> hits = new List<Tuple<Rectangle, string, AppInfo>>();
         string hover;
         int contentH;
@@ -32,6 +32,7 @@ namespace Minibar
             fBtn = Theme.UiSemi(9.5f);
             fChip = Theme.Ui(9f);
             fLetter = Theme.UiTitle(13f);
+            fTag = Theme.UiSemi(7.5f);
         }
 
         public void SetRows(List<AppInfo> list) { rows = list; Invalidate(); }
@@ -119,7 +120,8 @@ namespace Minibar
                 default: pill = a.Found ? "Not checked yet" : "Not installed"; break;
             }
             int pw = TextW(g, pill, fPill) + S(22);
-            var pr = new Rectangle(x + nw + S(10), r.Y + S(18), pw, S(22));
+            int nameEnd = a.Def.Beta ? AppList.BetaTag(g, fTag, s, x + nw + S(6), r.Y + S(20)) : x + nw;
+            var pr = new Rectangle(nameEnd + S(10), r.Y + S(18), pw, S(22));
             Theme.Fill(g, pr, accent ? Color.FromArgb(40, Theme.Accent) : Theme.Chip, pr.Height / 2f);
             TextRenderer.DrawText(g, pill, fPill, pr, accent ? Theme.AccentText : Theme.Sub, Ux.C);
 
@@ -154,8 +156,9 @@ namespace Minibar
             {
                 bool h = Hov(a, "update");
                 // short here: the row also carries the name, the pill and "What's new" (Lexend is wider than Segoe)
-                string t = a.Queued ? (h ? "Cancel update" : "After downloads finish") : "Update to v" + a.Rel.Label;
-                int bw = TextW(g, a.Queued ? "After downloads finish" : t, fBtn) + S(32);
+                string waiting = "After " + a.Def.WaitFor;
+                string t = a.Queued ? (h ? "Cancel update" : waiting) : "Update to v" + a.Rel.Label;
+                int bw = TextW(g, a.Queued ? waiting : t, fBtn) + S(32);
                 var br = new Rectangle(right - bw, cy, bw, S(32));
                 if (a.Queued) Theme.Fill(g, br, Color.FromArgb(h ? 60 : 34, Theme.Accent), S(7));
                 else Theme.Fill(g, br, h ? Theme.AccentHover : Theme.Accent, S(7));

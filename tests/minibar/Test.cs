@@ -280,7 +280,7 @@ static class Test
         Ok(Native.Descendants(procs, new[] { 20 }).Count == 0, "other apps have nothing to wait for");
         Ok(Native.Descendants(new List<Tuple<int, int, string>> { Tuple.Create(5, 5, "x.exe") }, new[] { 5 }).Count == 0, "a self-parented entry can't loop");
         var pulpDef = Catalog.All.First(x => x.Name == "Pulp");
-        Ok(!pulpDef.WaitForWork && Catalog.All.Count(x => x.WaitForWork) == 1 && Catalog.All.First(x => x.WaitForWork).Name == "Pour", "only Pour waits for its work");
+        Ok(!pulpDef.WaitForWork && Catalog.All.Where(x => x.WaitForWork).Select(x => x.Name).OrderBy(x => x).SequenceEqual(new[] { "Blend", "Pour" }), "only Pour and Blend wait for their work");
 
         // which file Minibar's updater downloads, now that releases also carry a setup exe
         var r = new Release(); Updater.Parse(Rel("Minibar-Setup-1.6.4.exe", "Minibar-1.6.4.zip", "Minibar.exe"), "Minibar", r);

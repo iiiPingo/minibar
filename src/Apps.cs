@@ -24,7 +24,11 @@ namespace Minibar
         public Version ExitSince;        // from this version on, "<App>.exe --exit" asks the running app to close cleanly
         public string Highlights;       // the line under the name: what the app is best at
         public string InfoTitle, Info;   // the (i) note on the card (Juice: which devices work)
-        public bool WaitForWork;         // Pour: an update waits while it has a download running (yt-dlp/ffmpeg under it)
+        public bool WaitForWork;         // Pour, Blend: an update waits while it has a download or export running (yt-dlp/ffmpeg under it)
+        public string WaitFor = "downloads finish";   // what such a queued update says it waits for: "Updates after <this>"
+        public bool Beta;                // Blend: a BETA tag next to its name
+        public bool ProductOnly;         // Blend: Visual Studio ships a Blend.exe too, so only an exe whose ProductName is exactly this app's counts
+        public bool HasStartup => RunName != null || TaskName != null;   // Blend: a video player has nothing to start with Windows
         public bool Openable;            // Fizz, Pulp: Start also shows the app's window, and an Open button brings it back
         public bool NeedsAdmin;          // Fizz: runs as admin, so force-closing it (when --exit didn't work within 4 s) needs an admin prompt
     }
@@ -61,6 +65,8 @@ namespace Minibar
             // Start / Open show its window (which also starts the watcher). --exit closes both.
             new AppDef { Name = "Refill", Blurb = "Download sorter", RunName = "Refill", RunArgs = "--watch", StartArgs = "--watch", DataDir = e => Roam("Refill"), Highlights = "Sorts new downloads into tidy folders  \u00b7  Undo for every move  \u00b7  waits until a download is done", Repos = new[] { "refill" }, ExitSince = new Version(1, 0), Openable = true },
             new AppDef { Name = "Pulp", Blurb = "Clipboard history", RunName = "Pulp", RunArgs = "--tray", StartArgs = "--tray", DataDir = e => Roam("Pulp"), Highlights = "Ctrl+Alt+V history with search and pins  \u00b7  strips tracking from links  \u00b7  screenshots too", Repos = new[] { "pulp" }, ExitSince = new Version(1, 3), Openable = true },
+            // 3.0.0: Blend joins as a beta. Nothing of it runs in the background, so no start with Windows; Start just opens the player.
+            new AppDef { Name = "Blend", Blurb = "Video player", DataDir = e => Roam("Blend"), Highlights = "HDR playback  ·  Anime4K upscaling  ·  skip intro  ·  built-in editor", Repos = new[] { "blend" }, ExitSince = new Version(1, 0), WaitForWork = true, WaitFor = "the export finishes", Beta = true, ProductOnly = true },
             // Fizz last: its card can carry the PawnIO / anti-cheat notice
             new AppDef { Name = "Fizz", Blurb = "In-game overlay", TaskName = "Fizz", DataDir = e => Roam("Fizz"), Highlights = "FPS + 1% low, temps, load, RAM and VRAM  \u00b7  easy to customize  \u00b7  nothing injected into games", Repos = new[] { "fizz" }, ExitSince = new Version(1, 1), NeedsAdmin = true, Openable = true },
         };
@@ -223,6 +229,10 @@ namespace Minibar
             if (string.IsNullOrEmpty(path) || d == null) return false;
             string file = Path.GetFileName(path);
             if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || (!allowOld && IsOldCopy(path))) return false;
+            // another program can have the same file name (Visual Studio's Blend.exe): the product name alone decides
+            if (d.ProductOnly)
+                return File.Exists(path) && (!IsOldCopy(path) || file.StartsWith(d.Name + ".old", StringComparison.OrdinalIgnoreCase))
+                    && (ProductOf(path) ?? "").Split('|')[0].Equals(d.Name, StringComparison.OrdinalIgnoreCase);
             if (allowOld && IsOldCopy(path))
             {
                 // "Juice.old.exe", "Pour.old-123.exe": what's left of the name must be the app's, and the version resource must not say otherwise
@@ -462,7 +472,7 @@ namespace Minibar
         static bool IsAppProcess(Process p, AppInfo a)
         {
             string n = p.ProcessName;
-            if (n.Equals(a.Def.Name, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!a.Def.ProductOnly && n.Equals(a.Def.Name, StringComparison.OrdinalIgnoreCase)) return true;
             bool picked = a.Exe != null && n.Equals(Path.GetFileNameWithoutExtension(a.Exe), StringComparison.OrdinalIgnoreCase);
             if (!picked && !n.StartsWith(a.Def.Name, StringComparison.OrdinalIgnoreCase)) return false;
             string path = Native.ProcessPath(p.Id);
@@ -514,7 +524,7 @@ namespace Minibar
             return cmd != null && SameFile(ExeFromCommand(cmd), a.Exe) ? ArgsFromCommand(cmd) : a.Def.StartArgs;
         }
 
-        // busy with something an update would cut off: Pour downloading (any process it started that's still running)
+        // busy with something an update would cut off: Pour downloading, Blend exporting (any process it started that's still running)
         public static bool BusyWithWork(AppInfo a)
         {
             if (!a.Def.WaitForWork || !a.Running || a.Pids.Count == 0) return false;
@@ -621,6 +631,7 @@ namespace Minibar
         // ------------------------------------------------------------ start with Windows
         public static void ReadStartup(AppInfo a, Settings s, bool queryTask)
         {
+            if (!a.Def.HasStartup) { a.Startup = null; a.StartupNote = null; return; }
             if (a.Def.RunName != null)
             {
                 a.StartupCmd = RunValue(a.Def.RunName);

@@ -1,5 +1,19 @@
-MINIBAR 2.5.3
-Home for your drink apps: Echoa, Fizz, Juice, Pour, Pulp and Refill in one window.
+MINIBAR 3.0.0
+Home for your drink apps: Blend (beta), Echoa, Fizz, Juice, Pour, Pulp and Refill
+in one window.
+
+NEW IN 3.0.0: Blend joins, as a beta
+- Blend, the video player with a built-in editor, has its own card on the Apps
+  and Updates pages, marked BETA. Install, Start, Stop, updates with Restore,
+  the settings backup, the Start menu shortcut and the theme work as for the
+  other apps.
+- Blend is still a beta, so things may still break. Its first run downloads the
+  player engine and the upscaling shaders.
+- There is no Start with Windows switch for Blend: nothing of it runs in the
+  background.
+- If Blend is exporting a video, its update waits until the export finishes.
+- Only your Blend counts. Visual Studio has a Blend.exe too, which Minibar
+  leaves alone.
 
 NEW IN 2.5.3: Open works after closing a minimized window
 - If you closed Minibar from the taskbar while it was minimized, or used
@@ -184,7 +198,8 @@ EACH APP CARD
   always agree. Minibar remembers the app's own startup command while it's off and
   puts it back exactly when you turn it on again (Juice keeps its --autostart).
   Fizz starts through its "Fizz" logon task; switching that needs one admin prompt,
-  and the task has to be set up in Fizz itself the first time.
+  and the task has to be set up in Fizz itself the first time. Blend has no switch:
+  it's a video player with nothing to start in the background.
 - Folder: shows the exe in File Explorer.  Data: the app's settings folder.
   Log: opens crash.log (Juice: juice.log). A red dot on Log means the app logged a
   crash in the last 7 days.
@@ -206,7 +221,7 @@ UPDATES (new in 1.1)
   and opens it again the way it was running (Pour and Pulp in the tray, and so on).
 - Pour in the middle of a download is the exception: the button turns into "Updates
   after downloads finish", and the update goes in by itself once the download is done.
-  Click it again to cancel.
+  Click it again to cancel. Blend waits the same way while it exports a video.
 - Leftover <App>.old-*.exe files in an app's folder are deleted once the app is closed.
 - If anything goes wrong halfway, every file is put back and the app is started
   again as it was. Your settings live in %APPDATA% and are never touched; .ini, .log

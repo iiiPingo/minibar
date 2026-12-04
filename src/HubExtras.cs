@@ -12,8 +12,8 @@ namespace Minibar
     // ---------------------------------------------------------------- Apply theme & accent across family apps
     static class ThemeSync
     {
-        static readonly HashSet<string> IniThemeApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Echoa", "Pour", "Refill", "Pulp" };
-        static readonly HashSet<string> IniAccentApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Echoa", "Pour", "Refill" };
+        static readonly HashSet<string> IniThemeApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Echoa", "Pour", "Refill", "Pulp", "Blend" };
+        static readonly HashSet<string> IniAccentApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Echoa", "Pour", "Refill", "Blend" };
 
         public static bool SupportsTheme(string appName) =>
             IniThemeApps.Contains(appName) || string.Equals(appName, "Fizz", StringComparison.OrdinalIgnoreCase);

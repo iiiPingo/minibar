@@ -4,9 +4,9 @@
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
 ## Features
-- Installs Echoa, Fizz, Juice, Pour, Pulp and Refill from GitHub in one click.
+- Installs Echoa, Fizz, Juice, Pour, Pulp, Refill and Blend (beta) from GitHub in one click.
 - Updates every app from its releases, with a backup and rollback.
-- Start, stop and "Start with Windows" for each app, plus their folders and logs.
+- Start, stop and "Start with Windows" (for the apps that run in the background), plus each app's folders and logs.
 - Backs up and restores every app's settings in one zip.
 - Displays: brightness for every screen, night schedule, refresh rate and input switching.
 - Memory page with the heaviest apps and a Clean RAM button.

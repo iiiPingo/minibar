@@ -109,7 +109,7 @@ namespace MinibarSetup
             if (uninstall)
             {
                 head = "Remove Minibar from this PC";
-                body = "Removes its folder, its shortcuts and its entry in Installed apps. Echoa, Fizz, Juice, Pour, Pulp and Refill stay installed and keep working.";
+                body = "Removes its folder, its shortcuts and its entry in Installed apps. Your drink apps stay installed and keep working.";
                 if (!Directory.Exists(Inst.Dir) && !Inst.Registered) { head = "Minibar isn't installed"; body = "There's nothing to remove."; primary.Enabled = false; option.Visible = false; secondary.Text = "Close"; }
                 return;
             }
@@ -353,10 +353,10 @@ namespace MinibarSetup
                 x = card.X + S(62); w = card.Right - S(20) - x;
             }
             TextRenderer.DrawText(g, head, fHead, new Rectangle(x, card.Y + S(18), w, S(26)), Theme.Text, Ux.L);
-            var bodyR = new Rectangle(x, card.Y + S(48), w, card.Height - S(48) - (path != null ? S(34) : S(10)));
+            var bodyR = new Rectangle(x, card.Y + S(46), w, card.Height - S(46) - (path != null ? S(30) : S(10)));
             TextRenderer.DrawText(g, body, fBody, bodyR, Theme.Sub, TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
             if (path != null)
-                TextRenderer.DrawText(g, path, fSmall, new Rectangle(x, card.Bottom - S(30), w, S(20)), Theme.Dim, Ux.L | TextFormatFlags.PathEllipsis);
+                TextRenderer.DrawText(g, path, fSmall, new Rectangle(x, card.Bottom - S(27), w, S(20)), Theme.Dim, Ux.L | TextFormatFlags.PathEllipsis);
 
             // status + progress
             int sy = option.Visible ? option.Bottom + S(10) : card.Bottom + S(16);

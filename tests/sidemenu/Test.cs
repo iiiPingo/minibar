@@ -53,6 +53,7 @@ static class SideTest
                 MoreControls();
                 TrayTags();
                 TrayRestore();
+                V300();
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -825,7 +826,7 @@ static class SideTest
     static void V200()
     {
         var names = Catalog.All.Select(x => x.Name).ToList();
-        Ok(names.Count == 6 && names.IndexOf("Refill") == names.IndexOf("Pour") + 1, "Refill is the 6th app, right below Pour", string.Join(",", names));
+        Ok(names.Count == 7 && names.IndexOf("Refill") == names.IndexOf("Pour") + 1, "Refill sits right below Pour", string.Join(",", names));
         var r = Catalog.All.First(x => x.Name == "Refill");
         Ok(r.RunName == "Refill" && r.RunArgs == "--watch" && r.StartArgs == "--watch" && r.Repos.SequenceEqual(new[] { "refill" }) && r.ExitSince == new Version(1, 0) && r.Openable,
             "Refill: Run value 'Refill' --watch, repo refill, --exit since 1.0, Start opens its window");
@@ -1021,6 +1022,82 @@ static class SideTest
             D("T5", "DELL S2721DGF", "DisplayPort", 5000, 40),
             D("T6", "LG TV SSCR2 with a really long model name that runs on", "HDMI", 11000, 55),
         };
+    }
+
+    // ---------------------------------------------------------------- 3.0.0: Blend joins as a beta
+    // a tiny real exe with a chosen product name; run with an argument it just waits (to be seen in the process list)
+    static string FakeExe(string path, string product)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string src = "using System.Reflection; [assembly: AssemblyProduct(\"" + product + "\")] [assembly: AssemblyVersion(\"1.0.0.0\")] " +
+                     "class P { static void Main(string[] a) { if (a.Length > 0) System.Threading.Thread.Sleep(30000); } }";
+        var o = new System.CodeDom.Compiler.CompilerParameters { GenerateExecutable = true, OutputAssembly = path, CompilerOptions = "/target:winexe" };
+        using (var cs = new Microsoft.CSharp.CSharpCodeProvider())
+        {
+            var r = cs.CompileAssemblyFromSource(o, src);
+            if (r.Errors.HasErrors) throw new Exception(r.Errors[0].ErrorText);
+        }
+        return path;
+    }
+
+    static void V300()
+    {
+        Console.WriteLine("Blend (beta)");
+        var names = Catalog.All.Select(x => x.Name).ToList();
+        var b = Catalog.All.First(x => x.Name == "Blend");
+        Ok(names.IndexOf("Blend") == names.IndexOf("Fizz") - 1, "Blend sits just above Fizz", string.Join(",", names));
+        Ok(b.Beta && Catalog.All.Count(x => x.Beta) == 1, "only Blend carries the BETA tag");
+        Ok(b.Repos.SequenceEqual(new[] { "blend" }) && b.ExitSince == new Version(1, 0) && b.WaitForWork && b.WaitFor == "the export finishes" && !b.Openable,
+            "Blend: repo blend, --exit since 1.0, an update waits for an export");
+        Ok(!b.HasStartup && Catalog.All.Where(x => x != b).All(x => x.HasStartup), "only Blend has no start with Windows");
+        var info = new AppInfo(b) { Startup = true, StartupNote = "x" };
+        Apps.ReadStartup(info, Settings.Load(), true);
+        Ok(info.Startup == null && info.StartupNote == null, "nothing is read for its startup, not even a scheduled task");
+        Ok(ThemeSync.SupportsTheme("Blend") && ThemeSync.SupportsAccent("Blend"), "theme and accent apply to Blend");
+        Ok(MemoryService.DrinkOf("Blend") == "Blend", "the Memory page knows Blend (closes it with --exit)");
+
+        var rel = new Release { Repo = "blend" };
+        Updater.Parse("{\"tag_name\":\"v1.0.0\",\"assets\":[{\"browser_download_url\":\"https://github.com/iiiPingo/blend/releases/download/v1.0.0/Blend-1.0.0.zip\"}]}", "Blend", rel);
+        Ok(rel.AssetName == "Blend-1.0.0.zip" && rel.Ver == new Version(1, 0, 0, 0), "its GitHub release is read", rel.AssetName);
+
+        // the card: no switch for Blend, one for the others
+        var st = Settings.Load();
+        var w = new MainWindow(st) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) };
+        w.Show(); Application.DoEvents();
+        ((Timer)typeof(MainWindow).GetField("timer", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w)).Stop();
+        try
+        {
+            var list = (AppList)typeof(MainWindow).GetField("list", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(w);
+            var two = new List<AppInfo> { new AppInfo(b) { Exe = @"C:\x\Blend.exe", Version = "1.0" }, new AppInfo(Catalog.All.First(x => x.Name == "Pulp")) { Exe = @"C:\x\Pulp.exe", Version = "1.5", Startup = false } };
+            list.SetApps(two);
+            using (var bmp = new Bitmap(list.Width, list.Height)) list.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+            var ids = list.HitsForTest.Select(h => h.Item2).ToList();
+            Ok(ids.Contains("Pulp#startup") && !ids.Contains("Blend#startup") && ids.Contains("Blend#start") && ids.Contains("Blend#folder"),
+                "Blend's card has Start and its folder links, but no startup switch", string.Join(" ", ids));
+        }
+        finally { w.Dispose(); }
+
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;   // the rest builds and runs tiny exes
+        string root = Path.Combine(home, "blendid");
+        string mine = FakeExe(Path.Combine(root, "mine", "Blend.exe"), "Blend");
+        string vs = FakeExe(Path.Combine(root, "vs", "Blend.exe"), "Microsoft Visual Studio");
+        string renamed = FakeExe(Path.Combine(root, "dl", "Blend (2).exe"), "Blend");
+        string blender = FakeExe(Path.Combine(root, "other", "blender.exe"), "Blender");
+        string old = FakeExe(Path.Combine(root, "mine", "Blend.old.exe"), "Blend"), vsOld = FakeExe(Path.Combine(root, "vs", "Blend.old.exe"), "Microsoft Visual Studio");
+        string bare = Path.Combine(root, "bare", "Blend.exe"); Directory.CreateDirectory(Path.GetDirectoryName(bare)); File.WriteAllBytes(bare, new byte[] { 0x4D, 0x5A });
+        Ok(Apps.IsAppExe(mine, b) && Apps.IsAppExe(renamed, b), "Blend is known by its product name, whatever the file is called");
+        Ok(!Apps.IsAppExe(vs, b) && !Apps.IsAppExe(blender, b) && !Apps.IsAppExe(bare, b), "Visual Studio's Blend.exe, Blender and a nameless Blend.exe are not Blend");
+        Ok(!Apps.IsAppExe(old, b) && Apps.IsAppExe(old, b, allowOld: true) && !Apps.IsAppExe(vsOld, b, allowOld: true), "a running old copy counts only if it is Blend");
+
+        // running: only ours is seen in the process list (and so only ours could ever be stopped)
+        var procs = new[] { vs, mine }.Select(p => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(p, "wait") { UseShellExecute = false })).ToArray();
+        try
+        {
+            System.Threading.Thread.Sleep(500);
+            var pids = Apps.PidsNow(new AppInfo(b) { Exe = mine });
+            Ok(pids.Contains(procs[1].Id) && !pids.Contains(procs[0].Id), "a running Blend is seen; a running Visual Studio Blend.exe is ignored");
+        }
+        finally { foreach (var p in procs) { try { p.Kill(); p.WaitForExit(3000); } catch { } p.Dispose(); } }
     }
 
     // ---------------------------------------------------------------- 2.5.3: closed to the tray while minimized
@@ -1784,6 +1861,21 @@ static class SideTest
                 }
             }
         }
+        // 3.0.0: Blend's card and row, with an update ready and one waiting for an export
+        var blend = w.AppsForTest.First(a => a.Def.Name == "Blend");
+        blend.Exe = Path.Combine(home, "Blend.exe"); blend.Version = "1.0"; blend.Running = true;
+        blend.Rel = new Release { Repo = "blend", Tag = "v1.0.1", AssetUrl = "https://x/Blend.zip", AssetName = "Blend-1.0.1.zip", Published = "2026-12-04" };
+        foreach (var m in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
+        {
+            w.ApplyTheme(m);
+            w.ShowPageForTest(0); Shot("15-blend-apps-" + Theme.ModeName(m), (int)Math.Round(1240 * s), true);
+            w.ShowPageForTest(1); Shot("15-blend-updates-" + Theme.ModeName(m), (int)Math.Round(1000 * s), true);
+        }
+        blend.Queued = true;
+        w.ApplyTheme(ThemeMode.Dark);
+        w.ShowPageForTest(0); Shot("16-blend-waiting-apps", (int)Math.Round(1240 * s), true);
+        w.ShowPageForTest(1); Shot("16-blend-waiting-updates", (int)Math.Round(1000 * s), true);
+        blend.Queued = false;
         w.ApplyTheme(ThemeMode.Dark);
         w.ShowPageForTest(0);
         w.Dispose();

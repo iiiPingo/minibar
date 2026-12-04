@@ -1471,7 +1471,7 @@ namespace Minibar
         {
             if (a.Updating || a.Busy != null || !Updater.CanUpdate(a) || SelfBusy(a)) return;
             // a running app is closed (cleanly first), updated and opened again the way it was running (Updater.Apply).
-            // Only Pour in the middle of a download waits: the update goes in by itself once the download is done.
+            // Only Pour mid-download and Blend mid-export wait: the update goes in by itself once that is done.
             if (Apps.BusyWithWork(a))
             {
                 a.Queued = true;
@@ -1991,7 +1991,7 @@ namespace Minibar
                 int ready = ReadyCount();
                 bool ever = st.LastCheck != DateTime.MinValue;
                 string title = SideMenu.UpdateTitle(ready, checking, UpdatesBusy, ever);
-                string sub = UpdatesBusy ? (apps.Any(a => a.Queued) ? "Waiting for Pour" : "Settings are kept")
+                string sub = UpdatesBusy ? (apps.Any(a => a.Queued) ? "Waiting for " + apps.First(a => a.Queued).Def.Name : "Settings are kept")
                     : checking ? "Asking GitHub" : ever ? "Checked " + SideMenu.Ago(now - st.LastCheck) : "Check on the Updates page";
                 Theme.Disc(g, new PointF(card.X + S(16), card.Y + S(12) + S(11)), S(4), ever || checking || UpdatesBusy ? Theme.Accent : Theme.Dim);
                 TextRenderer.DrawText(g, title, fSideName, new Rectangle(card.X + S(26), card.Y + S(12), card.Width - S(34), S(22)), Theme.Text, left);

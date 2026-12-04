@@ -14,7 +14,7 @@ namespace Minibar
     {
         List<AppInfo> apps = new List<AppInfo>();
         public event Action<AppInfo, string> Act;   // app, action id
-        readonly Font fName, fBody, fSmall, fChip, fBtn, fIcon, fLetter, fPill, fBtnIcon, fChipIcon, fNoticeIcon, fH, fPillSemi, fPillIcon, fInfoIcon;
+        readonly Font fName, fBody, fSmall, fChip, fBtn, fIcon, fLetter, fPill, fBtnIcon, fChipIcon, fNoticeIcon, fH, fPillSemi, fPillIcon, fInfoIcon, fTag;
         readonly List<Tuple<Rectangle, string, AppInfo>> hits = new List<Tuple<Rectangle, string, AppInfo>>();
         string hover;
         int contentH;
@@ -40,6 +40,20 @@ namespace Minibar
             fPillSemi = Theme.UiSemi(9f);
             fPillIcon = new Font(Theme.IconFont, 8.5f);
             fInfoIcon = new Font(Theme.IconFont, 10f);
+            fTag = Theme.UiSemi(7.5f);
+        }
+
+        // the small outlined BETA tag after an app's name (also on the Updates page); returns where it ends
+        public static int BetaTag(Graphics g, Font f, float s, int x, int y)
+        {
+            int S(float v) => (int)Math.Round(v * s);
+            const string text = "BETA";
+            int w = TextRenderer.MeasureText(g, text, f, new Size(int.MaxValue, int.MaxValue), Measure).Width + S(12);
+            var r = new Rectangle(x, y, w, S(18));
+            Theme.Fill(g, r, Color.FromArgb(22, Theme.Accent), S(5));
+            Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Color.FromArgb(120, Theme.AccentText), S(5), Math.Max(1, s));
+            TextRenderer.DrawText(g, text, f, r, Theme.AccentText, Ux.C);
+            return r.Right;
         }
 
         public void SetApps(List<AppInfo> list) { apps = list; Invalidate(); }
@@ -143,7 +157,8 @@ namespace Minibar
             else if (a.Running) { state = "Running" + (a.Since != null ? "  ·  " + Uptime(DateTime.Now - a.Since.Value) : ""); pillBg = Color.FromArgb(34, Theme.Accent); dot = Theme.Accent; stc = Theme.Text; }
             else { state = "Not running"; pillBg = Theme.Pill; dot = Theme.Sub; stc = Theme.Sub; hollow = true; }
             int pw = TextW(g, state, fPill) + S(30);
-            var pill = new Rectangle(nx + nw + S(12), top + S(18), pw, S(22));
+            int nameEnd = a.Def.Beta ? BetaTag(g, fTag, s, nx + nw + S(6), top + S(20)) : nx + nw;
+            var pill = new Rectangle(nameEnd + S(12), top + S(18), pw, S(22));
             Theme.Fill(g, pill, pillBg, pill.Height / 2f);
             var dc = new PointF(pill.X + S(11), pill.Y + pill.Height / 2f);
             Theme.Disc(g, dc, S(3.5f), dot);
@@ -171,9 +186,10 @@ namespace Minibar
             // a newer version on GitHub: accent pill next to the version
             if (Updater.CanUpdate(a) && a.Busy == null)
             {
-                // queued: Pour is downloading; it updates by itself once that's done (click again to cancel)
-                string ut = a.Queued ? (uhq(a) ? "Cancel update" : "Updates after downloads finish") : "Update to v" + a.Rel.Label;
-                int uw = TextW(g, a.Queued ? "Updates after downloads finish" : ut, fPillSemi) + S(36);   // same width while hovered, so it never flickers
+                // queued: Pour is downloading or Blend exporting; it updates by itself once that's done (click again to cancel)
+                string waiting = "Updates after " + a.Def.WaitFor;
+                string ut = a.Queued ? (uhq(a) ? "Cancel update" : waiting) : "Update to v" + a.Rel.Label;
+                int uw = TextW(g, a.Queued ? waiting : ut, fPillSemi) + S(36);   // same width while hovered, so it never flickers
                 var ur = new Rectangle(r.Right - S(18) - vw - S(12) - uw, top + S(16), uw, S(26));
                 bool uh = Hov(a, "update");
                 Color ink = a.Queued ? Theme.AccentText : Theme.Ink;
@@ -239,26 +255,30 @@ namespace Minibar
                 }
                 else bx += Button(g, a, "start", Theme.GPlay, "Start", bx, by, true) + S(18);
 
-                // start with Windows (Windows 11 style switch)
-                bool can = a.Startup.HasValue && a.Busy == null;
-                string tl = a.Startup.HasValue ? "Start with Windows" : "Start with Windows: set in Fizz";
-                int tw = S(40) + S(10) + TextW(g, tl, fBody) + S(4);
-                var tr = new Rectangle(bx, by, tw, S(32));
-                var sw = new RectangleF(bx, by + S(6), S(40), S(20));
-                bool on = a.Startup == true;
-                bool th = Hov(a, "startup") && can;
-                if (on) Theme.Fill(g, sw, can ? (th ? Theme.AccentHover : Theme.Accent) : Theme.Dim, sw.Height / 2);
-                else
+                // start with Windows (Windows 11 style switch); not for an app that has nothing to start (Blend)
+                var tr = new Rectangle(bx, by, 0, S(32));
+                if (a.Def.HasStartup)
                 {
-                    if (th) Theme.Fill(g, sw, Theme.Hover, sw.Height / 2);
-                    Theme.Stroke(g, sw, can ? (th ? Theme.Text : Theme.Sub) : Theme.Dim, sw.Height / 2, Math.Max(1, s));
+                    bool can = a.Startup.HasValue && a.Busy == null;
+                    string tl = a.Startup.HasValue ? "Start with Windows" : "Start with Windows: set in Fizz";
+                    int tw = S(40) + S(10) + TextW(g, tl, fBody) + S(4);
+                    tr.Width = tw;
+                    var sw = new RectangleF(bx, by + S(6), S(40), S(20));
+                    bool on = a.Startup == true;
+                    bool th = Hov(a, "startup") && can;
+                    if (on) Theme.Fill(g, sw, can ? (th ? Theme.AccentHover : Theme.Accent) : Theme.Dim, sw.Height / 2);
+                    else
+                    {
+                        if (th) Theme.Fill(g, sw, Theme.Hover, sw.Height / 2);
+                        Theme.Stroke(g, sw, can ? (th ? Theme.Text : Theme.Sub) : Theme.Dim, sw.Height / 2, Math.Max(1, s));
+                    }
+                    float d = on ? S(12) : S(10);
+                    float kx = on ? sw.Right - S(4) - d : sw.X + S(5);
+                    if (th) d += S(1);
+                    Theme.Disc(g, new PointF(kx + d / 2, sw.Y + sw.Height / 2), d / 2, on ? Theme.Ink : can ? Theme.Sub : Theme.Dim);
+                    TextRenderer.DrawText(g, tl, fBody, new Rectangle(bx + S(50), by, tw - S(50), S(32)), can ? Theme.Text : Theme.Dim, Ux.L);
+                    if (can) Hit(tr, "startup", a);
                 }
-                float d = on ? S(12) : S(10);
-                float kx = on ? sw.Right - S(4) - d : sw.X + S(5);
-                if (th) d += S(1);
-                Theme.Disc(g, new PointF(kx + d / 2, sw.Y + sw.Height / 2), d / 2, on ? Theme.Ink : can ? Theme.Sub : Theme.Dim);
-                TextRenderer.DrawText(g, tl, fBody, new Rectangle(bx + S(50), by, tw - S(50), S(32)), can ? Theme.Text : Theme.Dim, Ux.L);
-                if (can) Hit(tr, "startup", a);
 
                 // folder links, right-aligned; on a narrow window the least-used ones go first
                 var chips = new List<Tuple<string, string, string>>
