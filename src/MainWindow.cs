@@ -367,16 +367,6 @@ namespace Minibar
         // ------------------------------------------------------------ tray icon & flyout
         bool trayMax;
 
-        void RefreshLiveAppIcon()
-        {
-            try { Icon = Theme.AppIcon; } catch { }
-            if (tray != null)
-            {
-                try { tray.Icon = new Icon(Theme.AppIcon, SystemInformation.SmallIconSize); }
-                catch { tray.Icon = Theme.AppIcon; }
-            }
-        }
-
         void EnsureTray()
         {
             if (tray != null) return;
@@ -1273,7 +1263,6 @@ namespace Minibar
                 Theme.SetAccent(c);
                 st.Accent = c.ToArgb() == Theme.DefaultAccent.ToArgb() ? "" : Theme.Hex(c);
                 st.Save();
-                RefreshLiveAppIcon();
                 sideSig = null;
                 RefreshAll(this);
                 if (st.AutoSyncTheme) ApplyThemeToAllApps(quiet: true);
@@ -1806,7 +1795,6 @@ namespace Minibar
                             navWidthSpring.Snap(sidebarCollapsed ? CollapsedNavW : ExpandedNavW);
                             if (Theme.TryHex(st.Accent, out var col) && st.Accent.Length > 0) Theme.SetAccent(col); else Theme.SetAccent(Theme.DefaultAccent);
                             if (swatchRow != null) swatchRow.Value = Theme.Accent;
-                            RefreshLiveAppIcon();
                             var tm = Theme.ParseMode(st.Theme);
                             if (themePick != null) themePick.Index = (int)tm;
                             ApplyTheme(tm);
@@ -2372,7 +2360,7 @@ namespace Minibar
             var labelClip = new Rectangle(0, 0, Math.Max(0, NavW - S(8)), ClientSize.Height);
             const TextFormatFlags clipFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
 
-            // Tonic-style collapsible header button: accent-following 4x logo + white glyph toggle
+            // Collapsible header button: original Minibar logo + chevron toggle
             var lr = LogoRect();
             if (downLogo) Surface.FillRound(g, lr, Theme.CardHover, S(7));
             else if (hoverLogo) Surface.FillRound(g, lr, Theme.NavHover, S(7));

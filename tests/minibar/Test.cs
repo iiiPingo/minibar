@@ -570,7 +570,7 @@ static class Test
                 "StopForWindow snaps child animations and pairs timeEndPeriod(1)");
         }
 
-        // 4. Dark / OLED / Warm-Light contrast safety across Honey, all presets, and extreme custom colors + LogoA/LogoB
+        // 4. Dark / OLED / Warm-Light contrast safety across Honey, all presets, and extreme custom colors + fixed AppIcon
         var customColors = Theme.Presets.Concat(new[]
         {
             System.Drawing.Color.FromArgb(0, 0, 0),
@@ -601,12 +601,10 @@ static class Test
 
         Theme.SetAccent(Theme.DefaultAccent);
         Theme.SetMode(ThemeMode.Dark);
-        Ok(Theme.IsDefaultAccent && Theme.LogoA.ToArgb() == System.Drawing.Color.FromArgb(0x26, 0x26, 0x2B).ToArgb() && Theme.LogoB.ToArgb() == System.Drawing.Color.FromArgb(0x0E, 0x0E, 0x10).ToArgb(),
-            "Honey default preserves Minibar's exact stocked-minibar gradient (#26262B -> #0E0E10)");
-        var pink = System.Drawing.Color.FromArgb(255, 92, 158);
-        Theme.SetAccent(pink);
-        Ok(!Theme.IsDefaultAccent && Theme.LogoA.ToArgb() == Theme.Mix(pink, System.Drawing.Color.Black, 0.55f).ToArgb() && Theme.LogoB.ToArgb() == Theme.Mix(pink, System.Drawing.Color.White, 0.08f).ToArgb(),
-            "custom/preset accent blends LogoA = Mix(accent, Black, 0.55) to LogoB = Mix(accent, White, 0.08)");
+        var defaultIcon = Theme.AppIcon;
+        Theme.SetAccent(System.Drawing.Color.FromArgb(255, 92, 158));
+        Ok(ReferenceEquals(Theme.AppIcon, defaultIcon),
+            "AppIcon stays the built-in Minibar icon when accent color changes");
         Theme.SetAccent(Theme.DefaultAccent);
 
         // 5. Ctrl+Backspace, Ctrl+Delete, and live TextBox word deletion
