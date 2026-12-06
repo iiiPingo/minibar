@@ -3,6 +3,11 @@
 <p align="center">One window to install, update and run every drink app.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
+## What's new in 3.0.1
+- Smoother animations across the window, cards and tray brightness popup, with a Smooth UI switch in Settings.
+- Click the Minibar logo at the top-left to collapse or expand the sidebar.
+- Warm stone Light theme with sharper contrast across all accent colours, plus Ctrl+Backspace / Ctrl+Delete word editing in text boxes.
+
 ## Features
 - Installs Echoa, Fizz, Juice, Pour, Pulp, Refill and Blend (beta) from GitHub in one click.
 - Updates every app from its releases, with a backup and rollback.

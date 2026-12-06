@@ -1,6 +1,13 @@
-MINIBAR 3.0.0
+MINIBAR 3.0.1
 Home for your drink apps: Blend (beta), Echoa, Fizz, Juice, Pour, Pulp and Refill
 in one window.
+
+NEW IN 3.0.1: Smoother UI, collapsible sidebar and warm stone Light theme
+- Smoother animations across the window, cards and tray brightness popup, with
+  a Smooth UI switch in Settings if you prefer instant transitions.
+- Click the Minibar logo at the top-left to collapse or expand the sidebar.
+- Warm stone Light theme with sharper contrast across all accent colours, and
+  Ctrl+Backspace / Ctrl+Delete word editing in text boxes.
 
 NEW IN 3.0.0: Blend joins, as a beta
 - Blend, the video player with a built-in editor, has its own card on the Apps
