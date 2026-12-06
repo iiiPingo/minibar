@@ -1455,7 +1455,7 @@ static class SideTest
     {
         var rig = Make();
         var w = rig.W;
-        int navW = (int)Math.Round(176 * Scale(w));
+        int navW = (int)Math.Round(MainWindow.ExpandedNavPx * Scale(w));
         long crashBefore = File.Exists(Log.Path) ? new FileInfo(Log.Path).Length : 0;
         try
         {
@@ -1545,6 +1545,11 @@ static class SideTest
             Updates(rig, 2); Refresh(rig);
             Ok(btns[2].Visible && w.SideForTest.CardButton, "2 updates ready: Update all shows");
             Ok(Badge(w), "Updates tab has a badge");
+            // Tonic 168px -> 52px collapsible sidebar hides side blocks and buttons while collapsed, restores when expanded
+            w.ToggleSidebarForTest();
+            Ok(w.IsSidebarCollapsedForTest && btns.All(b => !b.Visible), "collapsed sidebar (52px): side blocks and buttons hidden");
+            w.ToggleSidebarForTest();
+            Ok(!w.IsSidebarCollapsedForTest && btns[2].Visible, "expanded sidebar (168px): side blocks and buttons restored");
             Updates(rig, 0); Refresh(rig);
             Ok(!btns[2].Visible && !w.SideForTest.CardButton, "all up to date: no button");
             Ok(!Badge(w), "no badge at zero");
@@ -1602,9 +1607,10 @@ static class SideTest
         Ok(raised && o.Hairline.ToArgb() == Color.FromArgb(0x1F, 0x1F, 0x24).ToArgb() && o.TileEdge.ToArgb() == o.Hairline.ToArgb(), "OLED: #0D0D10-#131316 surfaces, #1F1F24 hairlines");
         Ok(o.Text.ToArgb() == d.Text.ToArgb() && o.Sub.ToArgb() == d.Sub.ToArgb(), "OLED: text colours unchanged");
         var l = Palette.Light;
-        Ok(l.Bg.ToArgb() == Color.FromArgb(0xF7, 0xF1, 0xEF).ToArgb() && l.Nav.ToArgb() == l.Bg.ToArgb() && l.Tile.ToArgb() == Color.FromArgb(0xFC, 0xF9, 0xF8).ToArgb() && l.Field.ToArgb() == Color.FromArgb(0xFC, 0xF9, 0xF8).ToArgb()
-           && l.Border.ToArgb() == Color.FromArgb(0xE4, 0xD7, 0xD3).ToArgb() && l.Text.ToArgb() == Color.FromArgb(0x1E, 0x19, 0x18).ToArgb() && l.Sub.ToArgb() == Color.FromArgb(0x5E, 0x53, 0x50).ToArgb(),
-           "Light: #F7F1EF canvas, #FCF9F8 cards, #E4D7D3 borders, #1E1918 / #5E5350 text");
+        Ok(l.Bg.ToArgb() == Color.FromArgb(0xEA, 0xE5, 0xDC).ToArgb() && l.Nav.ToArgb() == Color.FromArgb(0xE2, 0xDC, 0xD1).ToArgb() && l.Tile.ToArgb() == Color.FromArgb(0xF4, 0xF0, 0xE8).ToArgb() && l.Field.ToArgb() == Color.FromArgb(0xF4, 0xF0, 0xE8).ToArgb()
+           && l.Border.ToArgb() == Color.FromArgb(0xD6, 0xCF, 0xC3).ToArgb() && l.TopHighlight.ToArgb() == Color.FromArgb(0xFC, 0xF9, 0xF4).ToArgb()
+           && l.Text.ToArgb() == Color.FromArgb(0x1E, 0x1B, 0x18).ToArgb() && l.Sub.ToArgb() == Color.FromArgb(0x6B, 0x63, 0x59).ToArgb(),
+           "Light: warm stone #EAE5DC canvas, #E2DCD1 nav, #F4F0E8 cards, #D6CFC3 borders, #FCF9F4 top highlight, #1E1B18 / #6B6359 text");
         foreach (var p in new[] { d, o, l })
         {
             string n = p.Mode.ToString();
@@ -1631,7 +1637,7 @@ static class SideTest
         {
             float s = Scale(w);
             int S(float v) => (int)Math.Round(v * s);
-            Point navPt = new Point(S(172), S(6)), pagePt = new Point(w.ClientSize.Width - S(20), S(10));
+            Point navPt = new Point(S(160), S(6)), pagePt = new Point(w.ClientSize.Width - S(20), S(10));
             Color dNav, dPage, dTopNav, dTopPage;
             using (var bmp = Snap(w)) { dNav = bmp.GetPixel(navPt.X, navPt.Y); dPage = bmp.GetPixel(pagePt.X, pagePt.Y); dTopNav = bmp.GetPixel(navPt.X, 0); dTopPage = bmp.GetPixel(pagePt.X, 0); }
             Ok(Near(dNav, Palette.Dark.Nav) && Near(dPage, Palette.Dark.Bg), "starts Dark", dNav + " " + dPage);
@@ -1708,7 +1714,7 @@ static class SideTest
     {
         float s = Scale(w);
         int S(float v) => (int)Math.Round(v * s);
-        var item = new Rectangle(S(10), S(70) + 1 * S(40), S(176) - S(20), S(36));
+        var item = new Rectangle(S(10), S(70) + 1 * S(40), S(MainWindow.ExpandedNavPx) - S(20), S(36));
         int cx = item.Right - S(10) - S(10), cy = item.Y + S(18) - S(6);   // above the number's glyph
         using (var bmp = Snap(w))
         {
@@ -1724,7 +1730,7 @@ static class SideTest
         var rig = Make();
         var w = rig.W;
         float s = Scale(w);
-        int navW = (int)Math.Round(176 * s);
+        int navW = (int)Math.Round(MainWindow.ExpandedNavPx * s);
         int normalH = (int)Math.Round(660 * s);
         int minH = w.MinimumSize.Height - (w.Height - w.ClientSize.Height);
 

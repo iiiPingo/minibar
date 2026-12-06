@@ -354,6 +354,7 @@ static class Test
 
         // Stage 2: What's new markdown cleaner, ThemeSync INI/JSON updater, DebugInfo sanitization
         Stage2(home);
+        PolishTests(home);
 
         try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\Minibar-Sandbox", false); } catch { }
         try { Directory.Delete(home, true); } catch { }
@@ -478,5 +479,162 @@ static class Test
         fadeSt.NightFadeMin = 0;
         var instAct = new NightSession().EvaluateSchedule(new DateTime(2026, 12, 2, 5, 36, 0), fadeSt, false, fadeDs);
         Ok(instAct.Writes.Count == 1 && instAct.Writes[0].Value == 20, "Fade Instant at 05:36 goes straight to 20%");
+    }
+
+    static void PolishTests(string home)
+    {
+        // 1. SpringFloat convergence, zero overshoot, OnPaint idempotence, and mid-flight retargeting
+        Motion.ResetCountersForTest();
+        Motion.SmoothUi = true;
+        Motion.ClientAreaAnimationOverride = true;
+
+        var sp = new SpringFloat(28f, 0.002f);
+        Ok(sp.Update(10f) == 10f && !sp.IsAnimating && Motion.ActiveCount == 0, "SpringFloat initial Update snaps without starting timer");
+        sp.Update(100f, null, forceAnimate: true);
+        Ok(sp.IsAnimating && Motion.ActiveCount == 1 && Motion.IsPeriodActive && Motion.BeginPeriodCount == 1, "SpringFloat registers once and acquires timeBeginPeriod(1)");
+
+        // Calling Update with the same target mid-flight (like OnPaint) preserves progress and velocity
+        Motion.StepManual(0.016f);
+        float midPos = sp.Value, midVel = sp.Velocity;
+        Ok(midPos > 10f && midPos < 100f && midVel > 0f, "SpringFloat advances smoothly after 16ms");
+        float sameTargetPos = sp.Update(100f, null, forceAnimate: true);
+        Ok(Math.Abs(sameTargetPos - midPos) < 1e-5f && Math.Abs(sp.Velocity - midVel) < 1e-5f, "retargeting to same target in OnPaint never resets progress or velocity");
+
+        // Mid-flight retargeting to a new target preserves live position and velocity
+        sp.Update(50f, null, forceAnimate: true);
+        Ok(Math.Abs(sp.Value - midPos) < 1e-5f && Math.Abs(sp.Velocity - midVel) < 1e-5f && sp.Target == 50f, "mid-flight retargeting preserves live position and velocity");
+
+        // Converges cleanly to exact target and shuts down timer + releases timeEndPeriod(1) at 0 active count
+        var spZero = new SpringFloat(28f, 0.001f);
+        spZero.Snap(0f);
+        spZero.Update(1f, null, forceAnimate: true);
+        bool overshot = false;
+        for (int i = 0; i < 120 && (sp.IsAnimating || spZero.IsAnimating); i++)
+        {
+            Motion.StepManual(0.016f);
+            if (spZero.Value > 1.0001f) overshot = true;
+        }
+        Ok(!overshot && spZero.Value == 1f && sp.Value == 50f, "critically-damped SpringFloat converges with zero overshoot");
+        Ok(Motion.ActiveCount == 0 && !Motion.IsTimerRunning && !Motion.IsPeriodActive && Motion.BeginPeriodCount == Motion.EndPeriodCount,
+            "zero-active animations immediately stop timer and pair timeEndPeriod(1) (" + Motion.BeginPeriodCount + "/" + Motion.EndPeriodCount + ")");
+
+        // Quintic ease-out math
+        Ok(Motion.QuinticOut(0f) == 0f && Motion.QuinticOut(1f) == 1f && Math.Abs(Motion.QuinticOut(0.5f) - 0.96875f) < 1e-5f,
+            "QuinticOut matches 1 - (1 - t)^5");
+
+        // 2. SmoothUi default, settings.ini round-trip, and instant FlushAll + timeEndPeriod release
+        var defSt = new Settings();
+        Ok(defSt.SmoothUi, "SmoothUi is true by default");
+        defSt.SmoothUi = false;
+        defSt.SidebarCollapsed = true;
+        defSt.Save();
+        var loadedSt = Settings.Load();
+        Ok(!loadedSt.SmoothUi && loadedSt.SidebarCollapsed && File.ReadAllText(Settings.FilePath).Contains("smoothui=0"),
+            "smoothui=0 and navcollapsed=1 round-trip through settings.ini");
+        var copiedSt = new Settings();
+        copiedSt.CopyFrom(loadedSt);
+        Ok(!copiedSt.SmoothUi && copiedSt.SidebarCollapsed, "CopyFrom copies SmoothUi and SidebarCollapsed");
+        defSt.SmoothUi = true;
+        defSt.SidebarCollapsed = false;
+        defSt.Save();
+        Ok(Settings.Load().SmoothUi, "smoothui=1 round-trips back to true");
+
+        var flushSp = new SpringFloat(24f, 0.001f);
+        flushSp.Snap(0f);
+        flushSp.Update(100f, null, forceAnimate: true);
+        Ok(Motion.ActiveCount == 1 && Motion.IsPeriodActive, "animation active before disabling SmoothUi");
+        Motion.SmoothUi = false;
+        Ok(flushSp.Value == 100f && !flushSp.IsAnimating && Motion.ActiveCount == 0 && !Motion.IsTimerRunning && !Motion.IsPeriodActive && Motion.BeginPeriodCount == Motion.EndPeriodCount,
+            "disabling SmoothUi immediately flushes animations, stops timer, and pairs timeEndPeriod(1)");
+        Motion.SmoothUi = true;
+
+        // 3. SPI_GETCLIENTAREAANIMATION disabled -> instant snap, zero timer
+        Motion.ClientAreaAnimationOverride = false;
+        var spiSp = new SpringFloat(28f, 0.001f);
+        spiSp.Snap(0f);
+        float spiVal = spiSp.Update(42f);
+        Ok(spiVal == 42f && !spiSp.IsAnimating && Motion.ActiveCount == 0 && !Motion.IsPeriodActive,
+            "SPI_GETCLIENTAREAANIMATION=false snaps immediately with zero background ticks");
+        Motion.ClientAreaAnimationOverride = null;
+
+        // StopForWindow flushes only that window's hierarchy and releases period at 0
+        using (var dummyWin = new System.Windows.Forms.Panel())
+        using (var dummyChild = new System.Windows.Forms.Control())
+        {
+            dummyWin.Controls.Add(dummyChild);
+            var winTw = new TweenFloat(180f);
+            winTw.Start(0f, 1f, 180f, dummyChild, forceAnimate: true);
+            Ok(Motion.ActiveCount == 1 && Motion.IsPeriodActive, "window child animation registered");
+            Motion.StopForWindow(dummyWin);
+            Ok(winTw.Value == 1f && Motion.ActiveCount == 0 && !Motion.IsPeriodActive && Motion.BeginPeriodCount == Motion.EndPeriodCount,
+                "StopForWindow snaps child animations and pairs timeEndPeriod(1)");
+        }
+
+        // 4. Dark / OLED / Warm-Light contrast safety across Honey, all presets, and extreme custom colors + LogoA/LogoB
+        var customColors = Theme.Presets.Concat(new[]
+        {
+            System.Drawing.Color.FromArgb(0, 0, 0),
+            System.Drawing.Color.FromArgb(255, 255, 255),
+            System.Drawing.Color.FromArgb(20, 35, 92),
+            System.Drawing.Color.FromArgb(248, 244, 166),
+        }).ToArray();
+        bool contrastAllOk = true;
+        string contrastFail = "";
+        foreach (var mode in new[] { ThemeMode.Dark, ThemeMode.Oled, ThemeMode.Light })
+        {
+            Theme.SetMode(mode);
+            foreach (var col in customColors)
+            {
+                Theme.SetAccent(col);
+                double fillContrast = Theme.ContrastRatio(col, Theme.OnAccent);
+                double textTileContrast = Theme.ContrastRatio(Theme.AccentText, Theme.Tile);
+                double textBgContrast = Theme.ContrastRatio(Theme.AccentText, Theme.Bg);
+                if (fillContrast < 4.5 || textTileContrast < 3.0 || textBgContrast < 3.0)
+                {
+                    contrastAllOk = false;
+                    contrastFail = mode + " " + Theme.Hex(col) + ": fill=" + fillContrast.ToString("0.0") + " tile=" + textTileContrast.ToString("0.0") + " bg=" + textBgContrast.ToString("0.0");
+                    break;
+                }
+            }
+        }
+        Ok(contrastAllOk, "guaranteed readable OnAccent & AccentText contrast across Dark, OLED, and Warm Light for all presets and custom colors (" + contrastFail + ")");
+
+        Theme.SetAccent(Theme.DefaultAccent);
+        Theme.SetMode(ThemeMode.Dark);
+        Ok(Theme.IsDefaultAccent && Theme.LogoA.ToArgb() == System.Drawing.Color.FromArgb(0x26, 0x26, 0x2B).ToArgb() && Theme.LogoB.ToArgb() == System.Drawing.Color.FromArgb(0x0E, 0x0E, 0x10).ToArgb(),
+            "Honey default preserves Minibar's exact stocked-minibar gradient (#26262B -> #0E0E10)");
+        var pink = System.Drawing.Color.FromArgb(255, 92, 158);
+        Theme.SetAccent(pink);
+        Ok(!Theme.IsDefaultAccent && Theme.LogoA.ToArgb() == Theme.Mix(pink, System.Drawing.Color.Black, 0.55f).ToArgb() && Theme.LogoB.ToArgb() == Theme.Mix(pink, System.Drawing.Color.White, 0.08f).ToArgb(),
+            "custom/preset accent blends LogoA = Mix(accent, Black, 0.55) to LogoB = Mix(accent, White, 0.08)");
+        Theme.SetAccent(Theme.DefaultAccent);
+
+        // 5. Ctrl+Backspace, Ctrl+Delete, and live TextBox word deletion
+        string w1 = TextInputHelper.DeletePrevWord("hello brave world", 17, 0, out int c1);
+        Ok(w1 == "hello brave " && c1 == 12, "Ctrl+Backspace deletes previous word ('" + w1 + "', caret " + c1 + ")");
+        string w2 = TextInputHelper.DeletePrevWord(w1, c1, 0, out int c2);
+        Ok(w2 == "hello " && c2 == 6, "Ctrl+Backspace skips trailing spaces before deleting word ('" + w2 + "', caret " + c2 + ")");
+        string w3 = TextInputHelper.DeletePrevWord("path/to/file.exe", 16, 0, out int c3);
+        Ok(w3 == "path/to/file." && c3 == 13, "Ctrl+Backspace stops cleanly at punctuation boundary ('" + w3 + "')");
+        string wSel = TextInputHelper.DeletePrevWord("select me now", 7, 2, out int cSel);
+        Ok(wSel == "select  now" && cSel == 7, "Ctrl+Backspace with active selection deletes selection only");
+        string wNext = TextInputHelper.DeleteNextWord("hello   world next", 5, 0, out int cNext);
+        Ok(wNext == "hello next" && cNext == 5, "Ctrl+Delete deletes leading whitespace + next word ('" + wNext + "')");
+        using (var tb = new System.Windows.Forms.TextBox { Text = "alpha beta gamma" })
+        {
+            TextInputHelper.Attach(tb);
+            tb.SelectionStart = tb.Text.Length;
+            TextInputHelper.ApplyCtrlBackspace(tb);
+            Ok(tb.Text == "alpha beta " && !tb.Text.Contains('\x7f') && tb.SelectionStart == 11, "live TextBox Ctrl+Backspace deletes word with zero 0x7F box char");
+        }
+
+        // 6. Memory bar proportion & heavy-usage math
+        long GB = 1024L * 1024 * 1024, MB = 1024L * 1024;
+        Ok(MemMath.BarProportion(0, 4 * GB, 32 * GB) == 0f && MemMath.BarProportion(-10, 4 * GB, 32 * GB) == 0f && MemMath.BarProportion(100 * MB, 0, 32 * GB) == 0f,
+            "MemMath.BarProportion handles zero/negative safely");
+        Ok(Math.Abs(MemMath.BarProportion(4 * GB, 4 * GB, 32 * GB) - 1f) < 1e-5f && Math.Abs(MemMath.BarProportion(2 * GB, 4 * GB, 32 * GB) - 0.5f) < 1e-5f,
+            "MemMath.BarProportion scales linearly against top heavy row");
+        Ok(MemMath.BarProportion(80 * MB, 160 * MB, 32 * GB) < 0.1f, "MemMath.BarProportion avoids exaggerating tiny processes on high-RAM systems");
+        Ok(MemMath.IsHeavy(3 * GB, 32 * GB) && !MemMath.IsHeavy(400 * MB, 32 * GB), "MemMath.IsHeavy flags multi-GB consumers for red tint");
     }
 }

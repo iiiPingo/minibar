@@ -16,8 +16,7 @@ namespace Minibar
         public Action Click;
     }
 
-    // Modern rounded popup dropdown replacing boxy ContextMenuStrip: matches Dark/OLED/Light themes,
-    // embedded Lexend font, pill hover rows, hand-drawn accent checkmark, SmoothScroller, keyboard + 100ms fade.
+    // Modern rounded popup dropdown with elevated materiality, quintic entrance, and a single spring-gliding hover pill.
     sealed class PopupMenu : Form
     {
         static PopupMenu current;
@@ -30,7 +29,11 @@ namespace Minibar
         readonly List<PopupItem> items;
         readonly Font fItem, fSel;
         readonly SmoothScroller sc;
-        readonly Timer fade = new Timer { Interval = 15 };
+        readonly TweenFloat openAnim = new TweenFloat(175f);
+        readonly SpringFloat pillY = new SpringFloat(34f, 0.25f);
+        readonly TweenFloat pillAlpha = new TweenFloat(110f);
+        bool pillInit;
+        int targetScreenY, startScreenY;
         Control ownerCtrl;
         string triggerId;
         int hover = -1, keyIdx = -1;
@@ -75,11 +78,12 @@ namespace Minibar
             ClientSize = new Size(wPx, h);
 
             sc = new SmoothScroller(this, () => ContentH - Height) { S = v => S(v) };
-            fade.Tick += (o, e) =>
+            openAnim.OnStep = v =>
             {
-                double next = Opacity + 0.16;   // ~100 ms fade-in
-                if (next >= 1.0) { next = 1.0; fade.Stop(); }
-                Opacity = next;
+                if (closing || IsDisposed) return;
+                Opacity = Math.Max(0.01, Math.Min(1.0, v));
+                int ny = (int)Math.Round(startScreenY + (targetScreenY - startScreenY) * v);
+                if (Top != ny) Top = ny;
             };
 
             keyIdx = items.FindIndex(x => x.Selected);
@@ -88,7 +92,7 @@ namespace Minibar
                 int targetScroll = keyIdx * RowH - (h - RowH) / 2 + Pad;
                 sc.JumpTo(targetScroll);
             }
-            BackColor = Theme.Bg;
+            BackColor = Theme.MenuBack;
         }
 
         public static void CloseCurrent()
@@ -146,14 +150,7 @@ namespace Minibar
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try
-            {
-                int round = 2;   // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
-                Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
-                int border = Theme.ColorRef(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
-                Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
-            }
-            catch { }
+            Theme.ApplyPopupChrome(Handle);
             if (Environment.OSVersion.Version.Build < 22000)
             {
                 try
@@ -177,25 +174,34 @@ namespace Minibar
             var wa = Screen.FromRectangle(screenAnchor).WorkingArea;
             int gap = S(5);
             int x = Math.Max(wa.Left + gap, Math.Min(screenAnchor.Left, wa.Right - Width - gap));
+            bool openedAbove = false;
             int y = screenAnchor.Bottom + gap;
             if (y + Height > wa.Bottom - gap && screenAnchor.Top - gap - Height >= wa.Top + gap)
+            {
                 y = screenAnchor.Top - gap - Height;
+                openedAbove = true;
+            }
             else if (y + Height > wa.Bottom - gap)
                 y = Math.Max(wa.Top + gap, wa.Bottom - Height - gap);
 
-            Location = new Point(x, y);
-            Opacity = 0;
+            targetScreenY = y;
+            startScreenY = Motion.EffectiveEnabled ? (y + (openedAbove ? S(6) : -S(6))) : y;
+            Location = new Point(x, startScreenY);
+            Opacity = Motion.EffectiveEnabled ? 0.01 : 1.0;
             Show();
             Activate();
             Focus();
-            fade.Start();
+            if (Motion.EffectiveEnabled)
+                openAnim.Start(0f, 1f, 175f, this);
+            else
+                openAnim.Snap(1f);
         }
 
         public void ShowForTest(int hoverIndex = -1)
         {
             allowDeactivateClose = false;
             hover = hoverIndex;
-            fade.Stop();
+            openAnim.Snap(1f);
             Opacity = 1;
             Show();
         }
@@ -211,7 +217,7 @@ namespace Minibar
                 lastClosedTrigger = triggerId;
                 lastClosedMs = popupClock.ElapsedMilliseconds;
             }
-            fade.Stop();
+            Motion.StopForWindow(this);
             Close();
         }
 
@@ -251,14 +257,44 @@ namespace Minibar
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.Clear(Theme.Bg);
+            g.Clear(Theme.MenuBack);
 
             float rad = S(10);
             var surface = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            Theme.Fill(g, surface, Theme.MenuBack, rad);
+            Surface.DrawCard(g, surface, rad, s, 0f, false, Theme.MenuBack, Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border);
 
             int rowW = Width - Pad * 2 - (Scrollable ? S(8) : 0);
             int active = hover >= 0 ? hover : keyIdx;
+
+            // Single spring-gliding rounded hover highlight pill (with subtle top rim)
+            if (active >= 0 && active < items.Count)
+            {
+                float targetPy = Pad - sc.Value + active * RowH;
+                if (!pillInit)
+                {
+                    pillInit = true;
+                    pillY.Snap(targetPy);
+                }
+                float py = pillY.Update(targetPy, this);
+                float pa = pillAlpha.Update(1f, 110f, this);
+                var pr = new RectangleF(Pad, py + S(1), rowW, RowH - S(2));
+                Surface.FillRound(g, pr, Color.FromArgb((int)(255 * pa), Theme.MenuHi), S(6));
+                Color rim = Theme.IsLight
+                    ? Color.FromArgb((int)(195 * pa), Theme.TopHighlight)
+                    : Color.FromArgb((int)(28 * pa), 255, 255, 255);
+                Surface.DrawTopRim(g, pr, S(6), rim, s);
+            }
+            else if (pillInit)
+            {
+                float pa = pillAlpha.Update(0f, 95f, this);
+                if (pa > 0.02f)
+                {
+                    var pr = new RectangleF(Pad, pillY.Value + S(1), rowW, RowH - S(2));
+                    Surface.FillRound(g, pr, Color.FromArgb((int)(255 * pa), Theme.MenuHi), S(6));
+                }
+                else pillInit = false;
+            }
+
             int y = Pad - sc.Value;
             for (int i = 0; i < items.Count; i++)
             {
@@ -266,10 +302,8 @@ namespace Minibar
                 if (rr.Bottom >= 0 && rr.Top <= Height)
                 {
                     var it = items[i];
-                    if (i == active)
-                        Theme.Fill(g, rr, Theme.MenuHi, S(6));
-                    else if (it.Selected)
-                        Theme.Fill(g, rr, Color.FromArgb(20, Theme.Accent), S(6));
+                    if (it.Selected && i != active)
+                        Surface.FillRound(g, new RectangleF(rr.X, rr.Y + S(1), rr.Width, rr.Height - S(2)), Color.FromArgb(Theme.IsLight ? 28 : 22, Theme.Accent), S(6));
 
                     if (it.Selected)
                     {
@@ -292,7 +326,7 @@ namespace Minibar
             }
 
             Color border = Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.Border;
-            Theme.Stroke(g, surface, border, rad, Math.Max(1, s));
+            Surface.StrokeRound(g, surface, border, rad, Math.Max(1f, s));
         }
 
         protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); sc.MouseDown(e); }
@@ -349,7 +383,7 @@ namespace Minibar
             if (disposing)
             {
                 if (current == this) current = null;
-                fade.Dispose();
+                Motion.StopForWindow(this);
                 sc.Dispose();
                 fItem.Dispose();
                 fSel.Dispose();
@@ -358,12 +392,11 @@ namespace Minibar
         }
     }
 
-    // Expanded card when Night schedule is turned on: times, fade pills, night brightness (with optional per-screen),
-    // pause-in-fullscreen switch, and manual-override pause / Resume state.
+    // Expanded card when Night schedule is turned on
     class NightScheduleCard : MbControl
     {
         public event Action SettingsChanged;
-        public bool IsDragging => dragSlider != null;   // a Night brightness slider is being dragged (rate-limit, don't save yet)
+        public bool IsDragging => dragSlider != null;
         public void DragSliderForTest(string key, int pct, bool release)
         {
             dragSlider = release ? null : key;
@@ -376,11 +409,14 @@ namespace Minibar
         readonly Settings st;
         readonly Font fBody, fSemi, fSmall, fPill;
         readonly List<Tuple<Rectangle, string>> hits = new List<Tuple<Rectangle, string>>();
-        readonly List<Tuple<Rectangle, string>> sliders = new List<Tuple<Rectangle, string>>(); // "", or display Key
+        readonly List<Tuple<Rectangle, string>> sliders = new List<Tuple<Rectangle, string>>();
+        readonly SpringFloat fsSwitch = new SpringFloat(30f, 0.003f);
+        readonly Dictionary<string, SpringFloat> sliderInflate = new Dictionary<string, SpringFloat>();
+        readonly Dictionary<string, TweenFloat> sliderDragAnim = new Dictionary<string, TweenFloat>();
         List<DisplayInfo> displays = new List<DisplayInfo>();
         string statusText;
         bool canResume;
-        string hoverId, dragSlider;
+        string hoverId, downId, dragSlider;
 
         public NightScheduleCard(Settings settings, float scale) : base(scale)
         {
@@ -390,6 +426,7 @@ namespace Minibar
             fSmall = Theme.Ui(8.5f);
             fPill = Theme.Ui(9f);
             SetStyle(ControlStyles.Selectable, true);
+            fsSwitch.Snap(st.NightFullscreen ? 1f : 0f);
         }
 
         public void SetDisplays(IReadOnlyList<DisplayInfo> list)
@@ -420,7 +457,6 @@ namespace Minibar
                 int row1H = WrapFade ? S(30) + S(12) + S(28) : S(30);
                 int perRows = ShowPerScreenRows ? S(10) + displays.Count * S(32) : 0;
                 int fullH = WrapFullscreenStatus ? S(38) + S(10) + S(26) : S(38);
-                // top pad 16 + row1 + gap 16 + night level row 30 + per-screen + gap 14 + divider 1 + gap 14 + fullscreen + bottom pad 16
                 return S(16) + row1H + S(16) + S(30) + perRows + S(14) + 1 + S(14) + fullH + S(16);
             }
         }
@@ -446,13 +482,11 @@ namespace Minibar
             sliders.Clear();
 
             int cw = CardW;
-            var rf = new RectangleF(0.5f, 0.5f, cw - 1, Height - 1);
-            Theme.Fill(g, rf, Theme.Tile, S(12));
-            Theme.Stroke(g, rf, Theme.TileEdge, S(12), Math.Max(1, s));
+            var rf = new RectangleF(0.5f, 0.5f, cw - 1, Height - S(2));
+            Surface.DrawCard(g, rf, S(12), s);
 
             int x0 = S(20), right = cw - S(20), y = S(16);
 
-            // Row 1: From [ - ] 22:00 [ + ]  to  [ - ] 07:00 [ + ]   |   Fade  [Instant] [15 min] [30 min]
             int cx = x0;
             TextRenderer.DrawText(g, "From", fBody, new Rectangle(cx, y, S(38), S(28)), Theme.Sub, Ux.L);
             cx += S(40);
@@ -491,16 +525,21 @@ namespace Minibar
 
             y += S(16);
 
-            // Row 2: Night brightness slider + % + Set per screen toggle
             int perW = ShowPerScreenToggle ? TextW(g, st.NightPerScreen ? "One level for all" : "Set per screen", fSmall) + S(20) : 0;
             if (ShowPerScreenToggle)
             {
                 string pl = st.NightPerScreen ? "One level for all" : "Set per screen";
                 var pr = new Rectangle(right - perW, y + S(2), perW, S(26));
                 bool hov = hoverId == "perscreen";
-                Theme.Fill(g, pr, st.NightPerScreen ? Color.FromArgb(40, Theme.Accent) : hov ? Theme.Hover : Theme.Chip, S(6));
-                if (!st.NightPerScreen && Theme.Hairline != Color.Empty)
-                    Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1), Theme.Hairline, S(6), Math.Max(1, s));
+                if (st.NightPerScreen)
+                {
+                    Surface.FillRound(g, pr, Color.FromArgb(40, Theme.Accent), S(6));
+                    Surface.StrokeRound(g, pr, Color.FromArgb(90, Theme.AccentText), S(6), Math.Max(1f, s));
+                }
+                else
+                {
+                    Surface.DrawSecondaryButton(g, pr, S(6), s, hov ? 1f : 0f, downId == "perscreen" ? 1f : 0f, false, Theme.Chip, Theme.Hover);
+                }
                 TextRenderer.DrawText(g, pl, fSmall, pr, st.NightPerScreen ? Theme.AccentText : Theme.Sub, Ux.C);
                 hits.Add(Tuple.Create(pr, "perscreen"));
             }
@@ -508,12 +547,11 @@ namespace Minibar
             TextRenderer.DrawText(g, "Night brightness", fBody, new Rectangle(x0, y, S(118), S(28)), Theme.Text, Ux.L);
             int sliderLeft = x0 + S(124);
             int pctRight = right - (perW > 0 ? perW + S(14) : 0);
-            int pctW = S(44);
+            int pctW = S(48);
             var track = new Rectangle(sliderLeft, y + S(12), Math.Max(S(60), pctRight - pctW - sliderLeft - S(10)), S(4));
             DrawSlider(g, track, st.NightLevel, "", pctRight - pctW, y, pctW);
             y += S(30);
 
-            // Optional per-screen rows
             if (ShowPerScreenRows)
             {
                 y += S(10);
@@ -521,37 +559,27 @@ namespace Minibar
                 {
                     int nl = DimSchedule.NightTargetFor(st, d.Key);
                     TextRenderer.DrawText(g, d.Name, fSmall, new Rectangle(x0 + S(12), y + S(2), S(142), S(24)), Theme.Sub, Ux.L);
-                    var dt = new Rectangle(x0 + S(162), y + S(12), Math.Max(S(60), right - S(52) - (x0 + S(162))), S(4));
-                    DrawSlider(g, dt, nl, d.Key, right - S(44), y, S(44));
+                    var dt = new Rectangle(x0 + S(162), y + S(12), Math.Max(S(60), right - S(56) - (x0 + S(162))), S(4));
+                    DrawSlider(g, dt, nl, d.Key, right - S(48), y, S(48));
                     y += S(32);
                 }
             }
 
             y += S(14);
-            using (var pen = new Pen(Theme.Divider, Math.Max(1, s))) g.DrawLine(pen, x0, y, right, y);
+            g.DrawLine(Surface.Pen(Theme.Divider, Math.Max(1f, s)), x0, y, right, y);
             y += 1 + S(14);
 
-            // Row 3: Pause in fullscreen toggle + status / Resume on right (or cleanly below when narrow)
             var swRect = new RectangleF(x0, y + S(3), S(38), S(20));
-            bool swOn = st.NightFullscreen, swHov = hoverId == "fullscreen";
-            if (swOn) Theme.Fill(g, swRect, swHov ? Theme.AccentHover : Theme.Accent, swRect.Height / 2);
-            else { if (swHov) Theme.Fill(g, swRect, Theme.Hover, swRect.Height / 2); Theme.Stroke(g, swRect, swHov ? Theme.Text : Theme.Sub, swRect.Height / 2, Math.Max(1, s)); }
-            float kd = swOn ? S(13) : S(11);
-            float kx = swOn ? swRect.Right - S(3.5f) - kd : swRect.X + S(4.5f);
-            Theme.Disc(g, new PointF(kx + kd / 2, swRect.Y + swRect.Height / 2), kd / 2, swOn ? Theme.Ink : Theme.Sub);
+            float fsPos = fsSwitch.Update(st.NightFullscreen ? 1f : 0f, this);
+            Surface.DrawSwitch(g, swRect, fsPos, hoverId == "fullscreen" ? 1f : 0f, downId == "fullscreen" ? 1f : 0f, true, false, s);
             TextRenderer.DrawText(g, "Pause in fullscreen", fBody, new Rectangle(x0 + S(48), y, S(160), S(20)), Theme.Text, Ux.L);
             TextRenderer.DrawText(g, "Waits while gaming or watching videos", fSmall, new Rectangle(x0 + S(48), y + S(20), S(260), S(18)), Theme.Dim, Ux.L);
             hits.Add(Tuple.Create(new Rectangle(x0, y, S(240), S(38)), "fullscreen"));
 
             if (WrapFullscreenStatus)
-            {
-                int sy = y + S(38) + S(10);
-                DrawStatusRight(g, x0, sy, right, Ux.L);
-            }
+                DrawStatusRight(g, x0, y + S(38) + S(10), right, Ux.L);
             else
-            {
                 DrawStatusRight(g, x0 + S(296), y + S(7), right, Ux.R);
-            }
         }
 
         void DrawStatusRight(Graphics g, int left, int y, int right, TextFormatFlags align)
@@ -562,7 +590,8 @@ namespace Minibar
                 int rw = TextW(g, rTxt, fSemi) + S(18);
                 var rr = new Rectangle(right - rw, y - S(1), rw, S(26));
                 bool rh = hoverId == "resume";
-                Theme.Fill(g, rr, Color.FromArgb(rh ? 60 : 34, Theme.Accent), S(6));
+                Surface.FillRound(g, rr, Color.FromArgb(rh ? 58 : 34, Theme.Accent), S(6));
+                Surface.StrokeRound(g, rr, Color.FromArgb(85, Theme.AccentText), S(6), Math.Max(1f, s));
                 TextRenderer.DrawText(g, rTxt, fSemi, rr, Theme.AccentText, Ux.C);
                 hits.Add(Tuple.Create(rr, "resume"));
                 TextRenderer.DrawText(g, "Paused until next cycle", fSmall, new Rectangle(left, y + S(2), Math.Max(S(40), rr.Left - S(10) - left), S(20)), Theme.AccentText, align);
@@ -578,11 +607,14 @@ namespace Minibar
         void DrawFadePill(Graphics g, Rectangle pr, int fm, string label)
         {
             string id = "fade:" + fm;
-            bool sel = st.NightFadeMin == fm, hov = hoverId == id;
-            Theme.Fill(g, pr, sel ? Theme.Accent : hov ? Theme.BtnHover : Theme.Btn, S(6));
-            if (!sel && Theme.Hairline != Color.Empty)
-                Theme.Stroke(g, new RectangleF(pr.X + 0.5f, pr.Y + 0.5f, pr.Width - 1, pr.Height - 1), Theme.Hairline, S(6), Math.Max(1, s));
-            TextRenderer.DrawText(g, label, sel ? fSemi : fPill, pr, sel ? Theme.Ink : Theme.Text, Ux.C);
+            bool sel = st.NightFadeMin == fm, hov = hoverId == id, prs = downId == id;
+            float bounce = prs ? Math.Max(1f, s * 0.8f) : 0f;
+            var rf = new RectangleF(pr.X, pr.Y + bounce, pr.Width, pr.Height - bounce);
+            if (sel)
+                Surface.DrawAccentFill(g, rf, S(6), s, hov ? 1f : 0f, prs ? 1f : 0f);
+            else
+                Surface.DrawSecondaryButton(g, rf, S(6), s, hov ? 1f : 0f, prs ? 1f : 0f);
+            TextRenderer.DrawText(g, label, sel ? fSemi : fPill, Rectangle.Round(rf), sel ? Theme.OnAccent : Theme.Text, Ux.C);
             hits.Add(Tuple.Create(pr, id));
         }
 
@@ -595,16 +627,17 @@ namespace Minibar
 
             void Btn(Rectangle r, string sym, string id)
             {
-                bool hov = hoverId == id;
-                Theme.Fill(g, r, hov ? Theme.BtnHover : Theme.Btn, S(5));
-                if (Theme.Hairline != Color.Empty) Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, S(5), Math.Max(1, s));
-                TextRenderer.DrawText(g, sym, fSemi, r, Theme.Sub, Ux.C);
+                bool hov = hoverId == id, prs = downId == id;
+                float b = prs ? Math.Max(1f, s * 0.8f) : 0f;
+                var rf = new RectangleF(r.X, r.Y + b, r.Width, r.Height - b);
+                Surface.DrawSecondaryButton(g, rf, S(5), s, hov ? 1f : 0f, prs ? 1f : 0f);
+                TextRenderer.DrawText(g, sym, fSemi, Rectangle.Round(rf), hov ? Theme.Text : Theme.Sub, Ux.C);
                 hits.Add(Tuple.Create(r, id));
             }
             Btn(dec, "-", which + ":dec");
             bool vh = hoverId == which + ":pick";
-            Theme.Fill(g, val, vh ? Theme.BtnHover : Theme.Field, S(5));
-            Theme.Stroke(g, new RectangleF(val.X + 0.5f, val.Y + 0.5f, val.Width - 1, val.Height - 1), Theme.Border, S(5), Math.Max(1, s));
+            Surface.FillRound(g, val, vh ? Theme.BtnHover : Theme.Field, S(5));
+            Surface.StrokeRound(g, new RectangleF(val.X + 0.5f, val.Y + 0.5f, val.Width - 1, val.Height - 1), vh ? Theme.FocusEdge : Theme.Border, S(5), Math.Max(1f, s));
             TextRenderer.DrawText(g, text, fSemi, val, Theme.Text, Ux.C);
             hits.Add(Tuple.Create(val, which + ":pick"));
             Btn(inc, "+", which + ":inc");
@@ -615,15 +648,15 @@ namespace Minibar
         void DrawSlider(Graphics g, Rectangle t, int val, string key, int pctX, int pctY, int pctW)
         {
             val = DisplayMath.Clamp(val);
-            Theme.Fill(g, t, Theme.Track, t.Height / 2f);
-            float fx = t.X + t.Width * val / 100f;
-            Theme.Fill(g, new RectangleF(t.X, t.Y, Math.Max(t.Height, fx - t.X), t.Height), Theme.Accent, t.Height / 2f);
-            bool hot = dragSlider == key || hoverId == "slider:" + key;
-            var c = new PointF(fx, t.Y + t.Height / 2f);
-            Theme.Disc(g, c, S(8), Theme.Knob);
-            if (Theme.Hairline != Color.Empty) using (var kp = new Pen(Theme.Hairline, Math.Max(1, s))) g.DrawEllipse(kp, c.X - S(8), c.Y - S(8), S(16), S(16));
-            Theme.Disc(g, c, hot ? S(5.5f) : S(4.5f), Theme.Accent);
-            TextRenderer.DrawText(g, val + "%", fSemi, new Rectangle(pctX, pctY, pctW, S(28)), Theme.Text, Ux.R);
+            if (!sliderInflate.TryGetValue(key, out var inf)) { inf = new SpringFloat(30f, 0.005f); inf.Snap(0f); sliderInflate[key] = inf; }
+            if (!sliderDragAnim.TryGetValue(key, out var drg)) { drg = new TweenFloat(110f); drg.Snap(0f); sliderDragAnim[key] = drg; }
+
+            bool isDragging = dragSlider == key;
+            bool isHot = isDragging || hoverId == "slider:" + key;
+            float infV = inf.Update(isHot ? 1f : 0f, this);
+            float drgV = drg.Update(isDragging ? 1f : 0f, 110f, this);
+
+            Surface.DrawSlider(g, t, val, infV, drgV, fSemi, new Rectangle(pctX, pctY, pctW, S(28)), s);
             sliders.Add(Tuple.Create(new Rectangle(t.X - S(8), t.Y - S(10), t.Width + S(16), t.Height + S(20)), key));
         }
 
@@ -689,6 +722,7 @@ namespace Minibar
                 return;
             }
             string id = HitAt(e.Location);
+            downId = id;
             if (id == null) return;
             if (id == "start:dec" || id == "start:inc")
             {
@@ -704,6 +738,7 @@ namespace Minibar
             }
             else if (id == "start:pick" || id == "end:pick")
             {
+                downId = null;
                 if (PopupMenu.ShouldSwallowTrigger(this, id)) return;
                 var r = hits.First(h => h.Item2 == id).Item1;
                 OpenTimeMenu(id.StartsWith("start") ? "start" : "end", r);
@@ -743,7 +778,7 @@ namespace Minibar
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            // drag over first, then the last value: SettingsChanged sees IsDragging = false and commits it exactly
+            if (downId != null) { downId = null; Invalidate(); }
             if (dragSlider != null) { var k = dragSlider; dragSlider = null; Capture = false; SetSliderPct(k, e.X); }
         }
 
@@ -756,6 +791,7 @@ namespace Minibar
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            downId = null;
             if (hoverId != null && dragSlider == null) { hoverId = null; Cursor = Cursors.Default; Invalidate(); }
         }
     }

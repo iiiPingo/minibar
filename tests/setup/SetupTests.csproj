@@ -22,6 +22,8 @@
     <Compile Include="Test.cs" />
     <Compile Include="..\..\setup\Installer.cs" />
     <Compile Include="..\..\setup\SetupWindow.cs" />
+    <Compile Include="..\..\src\Motion.cs" />
+    <Compile Include="..\..\src\Surface.cs" />
     <Compile Include="..\..\src\Theme.cs" />
     <Compile Include="..\..\src\Controls.cs" />
     <!-- Lexend (SIL Open Font License 1.1, see src/fonts/OFL.txt) -->

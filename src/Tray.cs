@@ -10,22 +10,17 @@ using Microsoft.Win32;
 
 namespace Minibar
 {
-    // The brightness tray (brighttray=1). Pure rules here so the tests can check them.
     static class TrayRules
     {
-        public const string HiddenArg = "--tray";   // started with Windows (or by a self-update while hidden): no window, just the icon
-        public const string ExitArg = "--exit";     // closes the running Minibar, also while it's hidden in the tray
+        public const string HiddenArg = "--tray";
+        public const string ExitArg = "--exit";
 
-        // one tray icon for both features: always there with the brightness slider, otherwise only while minimized to it
         public static bool IconShown(bool brightness, bool inTray) => brightness || inTray;
-        // the X, Alt+F4 and Esc keep Minibar in the tray while the brightness slider is on (Exit really quits)
         public static bool CloseHides(bool brightness) => brightness;
-        // Windows moves a minimized window to -32000,-32000: no real screen is out there
         public static bool Parked(Rectangle window) => window.X <= -30000 || window.Y <= -30000;
         public static bool StartHidden(string[] args, bool brightness) => brightness && args != null && args.Contains(HiddenArg, StringComparer.OrdinalIgnoreCase);
         public static bool WantsExit(string[] args) => args != null && args.Contains(ExitArg, StringComparer.OrdinalIgnoreCase);
 
-        // the Settings toggle: turning it on also starts Minibar with Windows (his ask), turning it off removes that entry
         public static void Apply(Settings st, bool on, string exe)
         {
             st.BrightnessTray = on;
@@ -34,11 +29,9 @@ namespace Minibar
         }
     }
 
-    // Minibar's own start-with-Windows entry: HKCU Run "Minibar" = "<exe>" --tray. Only used with the brightness slider.
     static class TrayStartup
     {
         public const string ValueName = "Minibar";
-        // MINIBAR_DATA (tests, trial runs) never touches the real Run key
         public static string KeyPath => Settings.Sandbox != null ? @"Software\Minibar-Sandbox\Run" : @"Software\Microsoft\Windows\CurrentVersion\Run";
         public static string Command(string exe) => "\"" + exe + "\" " + TrayRules.HiddenArg;
 
@@ -58,7 +51,6 @@ namespace Minibar
                 using (var k = Registry.CurrentUser.OpenSubKey(KeyPath, true)) k?.DeleteValue(ValueName, false);
         }
 
-        // at start: an entry left with the slider off goes; one pointing at an exe that's gone (moved) follows this exe
         public static void Sync(bool trayOn, string exe)
         {
             try
@@ -73,15 +65,11 @@ namespace Minibar
         }
     }
 
-    // Windows 11 drops every new tray icon into the ^ overflow. It keeps one registry entry per icon
-    // (HKCU\Control Panel\NotifyIconSettings\<id>: ExecutablePath, IsPromoted). Undocumented but stable since 22H2.
-    // Minibar turns IsPromoted on for itself only while that value doesn't exist yet: once you've moved
-    // the icon yourself, Windows has written your choice and Minibar never touches it again. (Copied from Echoa.)
     static class TrayPromote
     {
         static Timer timer;
         static int attempt;
-        static readonly int[] DelaysMs = { 2000, 8000, 30000, 120000 };   // Explorer creates the entry a little after the icon appears
+        static readonly int[] DelaysMs = { 2000, 8000, 30000, 120000 };
 
         public static void Start()
         {
@@ -98,7 +86,6 @@ namespace Minibar
             timer.Start();
         }
 
-        // true = nothing more to do (found it, or this isn't Windows 11)
         static bool TryPromote()
         {
             using (var root = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings"))
@@ -118,7 +105,6 @@ namespace Minibar
             return false;
         }
 
-        // paths under known folders are stored as "{FOLDERID}\rest", so compare the tail when needed
         static bool SameExe(string stored, string exe)
         {
             if (string.Equals(stored, exe, StringComparison.OrdinalIgnoreCase)) return true;
@@ -130,7 +116,6 @@ namespace Minibar
 
     static class FlyoutPlacement
     {
-        // Tightens workingArea against a taskbar rectangle on monitorBounds (covers auto-hide and stale WorkingArea).
         public static Rectangle SubtractTaskbar(Rectangle workingArea, Rectangle monitorBounds, Rectangle tb)
         {
             if (tb.Width <= 0 || tb.Height <= 0 || !monitorBounds.IntersectsWith(tb)) return workingArea;
@@ -183,7 +168,6 @@ namespace Minibar
             return new Point(x, y);
         }
 
-        // Anchors strictly inside workingArea with `gap` margin; top taskbar opens below it, otherwise above bottom taskbar.
         public static Rectangle ComputeBounds(Point anchor, Size size, Rectangle workingArea, Rectangle monitorBounds, int gap)
         {
             int x = anchor.X - size.Width / 2;
@@ -192,8 +176,8 @@ namespace Minibar
         }
     }
 
-    // The small window above the tray: one brightness slider per screen (the Displays page's list, compact).
-    // Uses the shared live display state store for instant opening and fast background-only brightness reads (never DDC/CI 0x60 caps or Hz enum).
+    // Draggable Tray brightness popup: elevated surface finish, directional rim, crisp connection tags,
+    // Dim now quick toggle, quintic slide/fade open (~180ms) + fast fade close, flushing all animations on hide.
     sealed class BrightnessFlyout : Form
     {
         readonly float s;
@@ -201,7 +185,7 @@ namespace Minibar
         readonly FlatBtn dimBtn;
         readonly ToolTip tips = new ToolTip();
         readonly Font fHead, fGlyph;
-        readonly Timer fade = new Timer { Interval = 15 };
+        readonly TweenFloat flyAnim = new TweenFloat(180f);
         readonly Timer debounce = new Timer { Interval = 450 };
         readonly DisplayStateStore store;
         readonly Action<bool> requestRefresh;
@@ -209,10 +193,12 @@ namespace Minibar
         int fallbackGen;
         Point anchor;
         Rectangle lastBounds;
+        int slideStartY;
+        bool closingAnim;
         bool dragging, dragMoved;
         Point dragStartCursor, dragStartLocation;
         public Point? CustomPosition;
-        public int ClosedAt = int.MinValue / 2;   // Environment.TickCount when it last closed (a tray click that closed it mustn't reopen it)
+        public int ClosedAt = int.MinValue / 2;
         public event Action<DisplayInfo, int> UserBrightnessPreview;
         public event Action<DisplayInfo, int> UserBrightnessChanged;
         public event Action DimNowClicked;
@@ -220,14 +206,14 @@ namespace Minibar
 
         int S(float v) => (int)Math.Round(v * s);
         int Pad => S(12);
-        int HeadH => S(38);
+        int HeadH => S(40);
 
         public BrightnessFlyout(float scale, DisplayStateStore sharedStore = null, Action<bool> onRequestRefresh = null)
         {
             s = scale;
             store = sharedStore;
             requestRefresh = onRequestRefresh;
-            Text = "Minibar brightness";   // not "Minibar": the setup closes windows by that title
+            Text = "Minibar brightness";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
@@ -238,7 +224,7 @@ namespace Minibar
             fHead = Theme.UiSemi(10.5f);
             fGlyph = new Font(Theme.IconFont, 12f);
 
-            dimBtn = new FlatBtn("Dim now", s) { Height = S(24), Width = S(82), Font = Theme.UiSemi(8.75f), TabStop = false };
+            dimBtn = new FlatBtn("Dim now", s) { Height = S(26), Width = S(84), Font = Theme.UiSemi(8.75f), TabStop = false };
             dimBtn.Click += (o, e) => DimNowClicked?.Invoke();
             tips.SetToolTip(dimBtn, "Drop screens to night level; click again to restore");
             Controls.Add(dimBtn);
@@ -248,15 +234,37 @@ namespace Minibar
             list.Changed += (d, v) => { fallbackSvc?.Set(d.Key, v); UserBrightnessChanged?.Invoke(d, v); };
             list.EmptyMouseDown += e => { if (e.Button == MouseButtons.Left) StartDrag(); };
             Controls.Add(list);
-            fade.Tick += (o, e) => { double n = Opacity + 0.2; if (n >= 1) { n = 1; fade.Stop(); } Opacity = n; };
+
+            flyAnim.OnStep = v =>
+            {
+                if (IsDisposed) return;
+                if (closingAnim)
+                {
+                    Opacity = Math.Max(0.0, Math.Min(1.0, v));
+                }
+                else
+                {
+                    Opacity = Math.Max(0.01, Math.Min(1.0, v));
+                    if (!dragging)
+                    {
+                        int ny = (int)Math.Round(slideStartY + (lastBounds.Y - slideStartY) * v);
+                        if (Top != ny) Top = ny;
+                    }
+                }
+            };
+            flyAnim.OnDone = () =>
+            {
+                if (closingAnim) FinishHide();
+            };
+
             debounce.Tick += (o, e) =>
             {
                 debounce.Stop();
-                if (!Visible) return;
+                if (!Visible || closingAnim) return;
                 if (requestRefresh != null) requestRefresh(false);
                 else if (fallbackSvc != null) fallbackGen = fallbackSvc.Refresh(false, false);
             };
-            ClientSize = new Size(S(340), Pad + HeadH + list.HeightFor(0) + S(4));
+            ClientSize = new Size(S(344), Pad + HeadH + list.HeightFor(0) + S(6));
             PositionHeader();
         }
 
@@ -279,12 +287,12 @@ namespace Minibar
 
         protected override CreateParams CreateParams
         {
-            get { var cp = base.CreateParams; cp.ExStyle |= 0x80 /* WS_EX_TOOLWINDOW */; return cp; }
+            get { var cp = base.CreateParams; cp.ExStyle |= 0x80 /* WS_EX_TOOLWINDOW */; cp.ClassStyle |= 0x20000 /* CS_DROPSHADOW */; return cp; }
         }
 
         protected override bool ShowWithoutActivation => false;
 
-        void ApplyLook()
+        public void ApplyLook()
         {
             BackColor = Theme.Bg;
             list.BackColor = Theme.Bg;
@@ -292,7 +300,7 @@ namespace Minibar
             if (!IsHandleCreated) return;
             try
             {
-                int round = 2;   // DWMWA_WINDOW_CORNER_PREFERENCE = round (Windows 11)
+                int round = 2;
                 Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
                 int border = Theme.ColorRef(Theme.Hairline != Color.Empty ? Theme.Hairline : Theme.TileEdge);
                 Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
@@ -302,10 +310,10 @@ namespace Minibar
 
         public bool JustClosed => unchecked(Environment.TickCount - ClosedAt) < 400;
 
-        // Opens instantly from shared live state; refreshes brightness quietly in the background only if needed,
-        // without blanking sliders or querying DDC/CI 0x60 capabilities or display refresh rates.
         public void Open(Point at, bool dimNowActive = false)
         {
+            closingAnim = false;
+            flyAnim.Snap(1f);
             anchor = at;
             StartPosition = FormStartPosition.Manual;
             ApplyLook();
@@ -330,14 +338,31 @@ namespace Minibar
                 fallbackGen = fallbackSvc.Refresh(false, false);
             }
             Relayout();
-            Opacity = 0;
-            Show();
-            if (Bounds != lastBounds) Bounds = lastBounds;
-            ApplyLook();
-            Activate();
-            try { Native.SetForegroundWindow(Handle); } catch { }
-            list.Focus();
-            fade.Start();
+
+            bool anim = Motion.EffectiveEnabled && at.X > -3000;
+            if (anim)
+            {
+                bool fromTop = !CustomPosition.HasValue && at.Y < lastBounds.Y;
+                slideStartY = lastBounds.Y + (fromTop ? -S(8) : S(8));
+                Opacity = 0.01;
+                Bounds = new Rectangle(lastBounds.X, slideStartY, lastBounds.Width, lastBounds.Height);
+                Show();
+                ApplyLook();
+                Activate();
+                try { Native.SetForegroundWindow(Handle); } catch { }
+                list.Focus();
+                flyAnim.Start(0f, 1f, 180f, this);
+            }
+            else
+            {
+                Opacity = 1.0;
+                Show();
+                if (Bounds != lastBounds) Bounds = lastBounds;
+                ApplyLook();
+                Activate();
+                try { Native.SetForegroundWindow(Handle); } catch { }
+                list.Focus();
+            }
         }
 
         public void SyncScanned()
@@ -358,20 +383,47 @@ namespace Minibar
             if (!IsDisposed) list.MarkFailed(key);
         }
 
-        public void CloseFlyout()
+        void FinishHide()
         {
-            dragging = false;
-            dragMoved = false;
-            if (!Visible) return;
-            fade.Stop();
+            closingAnim = false;
             debounce.Stop();
-            Hide();
-            ClosedAt = Environment.TickCount;
+            Motion.StopForWindow(this);
+            if (Visible) Hide();
+            Opacity = 1.0;
             if (fallbackSvc != null)
             {
                 var old = fallbackSvc;
                 fallbackSvc = null;
                 old.StopWhenIdle();
+            }
+        }
+
+        public void CloseFlyout()
+        {
+            dragging = false;
+            dragMoved = false;
+            if (!Visible || closingAnim) return;
+            ClosedAt = Environment.TickCount;
+            debounce.Stop();
+
+            if (Motion.EffectiveEnabled && Left > -3000 && Opacity > 0.15)
+            {
+                closingAnim = true;
+                flyAnim.Start((float)Opacity, 0f, 85f, this, forceAnimate: true);
+            }
+            else
+            {
+                FinishHide();
+            }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (!Visible)
+            {
+                closingAnim = false;
+                Motion.StopForWindow(this);
             }
         }
 
@@ -385,7 +437,6 @@ namespace Minibar
             }
             foreach (var tb in Native.TaskbarRects())
                 wa = FlyoutPlacement.SubtractTaskbar(wa, sb, tb);
-            // Auto-hide taskbar fallback: clicking the tray in the bottom/top taskbar band still reserves taskbar height
             if (isTrayClick)
             {
                 if (wa.Bottom == sb.Bottom && pt.Y >= sb.Bottom - S(64))
@@ -401,8 +452,8 @@ namespace Minibar
         void Relayout()
         {
             int n = list.Displays.Count;
-            list.Size = new Size(S(340) - 2 * Pad, list.HeightFor(n));
-            var size = new Size(S(340), Pad + HeadH + list.Height + S(4));
+            list.Size = new Size(S(344) - 2 * Pad, list.HeightFor(n));
+            var size = new Size(S(344), Pad + HeadH + list.Height + S(6));
             if (CustomPosition.HasValue && IsValidCustomPoint(CustomPosition.Value, size))
             {
                 var center = new Point(CustomPosition.Value.X + size.Width / 2, CustomPosition.Value.Y + size.Height / 2);
@@ -414,7 +465,8 @@ namespace Minibar
                 EffectiveWorkArea(anchor, out var wa, out var sb, isTrayClick: true);
                 lastBounds = FlyoutPlacement.ComputeBounds(anchor, size, wa, sb, Pad);
             }
-            Bounds = lastBounds;
+            if (!flyAnim.IsAnimating || closingAnim) Bounds = lastBounds;
+            else Size = lastBounds.Size;
             PositionHeader();
             Invalidate();
         }
@@ -500,10 +552,17 @@ namespace Minibar
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(Theme.Bg);
+
+            // Directional top specular rim across the popup window
+            Color rim = Theme.IsLight
+                ? Color.FromArgb(210, Theme.TopHighlight)
+                : Color.FromArgb(26, 255, 255, 255);
+            Surface.DrawTopRim(g, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), S(8), rim, s);
+
             var gr = new Rectangle(Pad + S(2), Pad, S(26), HeadH - S(8));
-            TextRenderer.DrawText(g, "", fGlyph, gr, Theme.AccentText, Ux.C);   // Brightness
+            TextRenderer.DrawText(g, "", fGlyph, gr, Theme.AccentText, Ux.C);
             int titleRight = dimBtn != null ? dimBtn.Left - S(8) : ClientSize.Width - Pad;
-            TextRenderer.DrawText(g, "Brightness", fHead, Rectangle.FromLTRB(gr.Right + S(8), Pad, Math.Max(gr.Right + S(20), titleRight), Pad + HeadH - S(8)), Theme.Text, Ux.L);
+            TextRenderer.DrawText(g, "Brightness", fHead, Rectangle.FromLTRB(gr.Right + S(6), Pad, Math.Max(gr.Right + S(20), titleRight), Pad + HeadH - S(8)), Theme.Text, Ux.L);
         }
 
         protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); CloseFlyout(); }
@@ -516,33 +575,37 @@ namespace Minibar
 
         protected override void WndProc(ref Message m)
         {
-            // a screen plugged in or out while it's open: read them again (bursts come together)
             if (m.Msg == 0x007E /* WM_DISPLAYCHANGE */ && Visible) { debounce.Stop(); debounce.Start(); }
             base.WndProc(ref m);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // only Minibar itself disposes it; anything else (Alt+F4) just hides it
             if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; CloseFlyout(); return; }
             base.OnFormClosing(e);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { fade.Dispose(); debounce.Dispose(); tips.Dispose(); fallbackSvc?.Dispose(); fallbackSvc = null; }
+            if (disposing)
+            {
+                Motion.StopForWindow(this);
+                debounce.Dispose();
+                tips.Dispose();
+                fallbackSvc?.Dispose();
+                fallbackSvc = null;
+            }
             base.Dispose(disposing);
         }
 
-        // for the tests (pictures): show these screens without reading anything
         public void ShowForTest(List<DisplayInfo> displays, bool dimNowActive = false)
         {
             ApplyLook();
             SetDimNowState(dimNowActive);
             list.SetDisplays(displays);
             int n = displays.Count;
-            list.Size = new Size(S(340) - 2 * Pad, list.HeightFor(n));
-            ClientSize = new Size(S(340), Pad + HeadH + list.Height + S(4));
+            list.Size = new Size(S(344) - 2 * Pad, list.HeightFor(n));
+            ClientSize = new Size(S(344), Pad + HeadH + list.Height + S(6));
             PositionHeader();
         }
     }

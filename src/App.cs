@@ -50,6 +50,7 @@ namespace Minibar
                 try
                 {
                     var st = Settings.Load();
+                    Motion.SmoothUi = st.SmoothUi;
                     if (st.Accent.Length > 0 && Theme.TryHex(st.Accent, out var c)) Theme.SetAccent(c);
                     Theme.SetMode(Theme.ParseMode(st.Theme));
                     TrayStartup.Sync(st.BrightnessTray, Application.ExecutablePath);

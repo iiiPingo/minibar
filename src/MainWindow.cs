@@ -15,13 +15,16 @@ namespace Minibar
 {
     class MainWindow : Form
     {
+        public const int ExpandedNavPx = 168;
+        public const int CollapsedNavPx = 52;
+
         readonly Settings st;
         readonly List<AppInfo> apps = Catalog.All.Select(d => new AppInfo(d)).ToList();
         readonly float s;
         readonly string[] pages = { "Apps", "Updates", "Displays", "Memory", "Settings" };
         readonly List<Panel> pagePanels = new List<Panel>();
-        readonly Font fBody, fSmall, fTitle, fNav, fH2, fNavIcon;
-        readonly string[] navGlyphs = { Theme.GApps, "\uE895", "\uE7F4", "\uE950", Theme.GSettings };   // Sync, TVMonitor, Component (a chip)
+        readonly Font fBody, fSmall, fTitle, fNav, fNavSemi, fH2, fNavIcon;
+        readonly string[] navGlyphs = { Theme.GApps, "\uE895", "\uE7F4", "\uE950", Theme.GSettings };
         const int DisplaysPage = 2, MemoryPage = 3;
         MemoryService msvc;
         MemoryList mlist;
@@ -34,7 +37,7 @@ namespace Minibar
         int dispGen;
         bool dispStale = true;
         Timer dispDebounce;
-        Toggle nightToggle, syncToggle;
+        Toggle nightToggle, syncToggle, smoothUiToggle;
         NightScheduleCard nightCard;
         FlatBtn dispDimBtn;
         readonly DisplayStateStore dispState = new DisplayStateStore();
@@ -44,9 +47,8 @@ namespace Minibar
         WmiBrightnessWatcher wmiWatcher;
         InternalBrightnessPoller ipoll;
         IntPtr powerNotify;
-        Tuple<string, int> pendingExternal;   // a built-in brightness change that came in while the displays were being read
+        Tuple<string, int> pendingExternal;
 
-        // GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS: Windows tells the window when the display brightness setting moves
         static readonly Guid VideoBrightnessGuid = new Guid("aded5e82-b909-4619-9949-f5d71dac0bcb");
         [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
         static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid powerSettingGuid, int flags);
@@ -62,18 +64,26 @@ namespace Minibar
         NotifyIcon tray;
         ToolStripItem trayCheck, traySep;
         BrightnessFlyout flyout;
-        bool inTray;               // hidden to the tray (minimize to tray, or closed with the brightness slider on)
-        bool startHidden;          // started with --tray: the first Show stays hidden
+        bool inTray;
+        bool startHidden;
         bool checking;
         IEnumerable<AppInfo> AllRows => apps.Concat(new[] { self });
         readonly Timer timer;
         int page, hoverNav = -1;
+        bool sidebarCollapsed, hoverLogo, downLogo;
+        string lastNavTip = "";
+        readonly SpringFloat navWidthSpring = new SpringFloat(28f, 0.35f);
+        readonly SpringFloat navSelY = new SpringFloat(30f, 0.25f);
+        readonly TweenFloat[] navHoverAnims = new TweenFloat[5];
+        readonly TweenFloat pageTrans = new TweenFloat(160f);
+        int pageSlideDir = 1;
+        readonly Dictionary<string, SpringFloat> devBars = new Dictionary<string, SpringFloat>();
+
         AppList list;
         Label appsSub;
         FlatBtn forget, appsUpdateAllBtn;
         Label backupNote, applyThemeNote, debugNote;
         Font fLogoText;
-        // side menu blocks (Devices, Refill, update card)
         SideLayout side = new SideLayout { DevicesTop = -1, RefillTop = -1, DividerY = -1 };
         List<Device> devices = new List<Device>(), shownDevices = new List<Device>();
         RefillStatus refill;
@@ -81,19 +91,31 @@ namespace Minibar
         readonly Queue<AppInfo> updateQueue = new Queue<AppInfo>();
         FlatBtn undoBtn, pauseBtn, updateAllBtn;
         string sideSig;
-        Font fSideHead, fSideName, fSideDev, fSideSmall, fSideIcon, fSideBolt;
-        int workers;               // installs / updates / rollbacks running right now
-        bool closeWhenDone;        // closed while one was running: hidden until it's finished, then closes
+        Font fSideHead, fSideName, fSideDev, fSideSmall, fSideIcon, fSideBolt, fLowPill;
+        int workers;
+        bool closeWhenDone;
 
         int S(float v) => (int)Math.Round(v * s);
-        int NavW => S(176);
+        int ExpandedNavW => S(ExpandedNavPx);
+        int CollapsedNavW => S(CollapsedNavPx);
+        int NavW => (int)Math.Round(navWidthSpring.Value);
+        float ExpandFrac => ExpandedNavW == CollapsedNavW
+            ? 1f
+            : Math.Max(0f, Math.Min(1f, (NavW - CollapsedNavW) / (float)(ExpandedNavW - CollapsedNavW)));
+        int PillPad => (int)Math.Round(S(8) + S(2) * ExpandFrac);
         int W => S(880);
         int H => S(680);
-        Rectangle Content => new Rectangle(NavW + S(28), S(22), W - NavW - S(52), H - S(44));
+
+        Rectangle ContentBoundsFor(int navPx, int cw, int ch) =>
+            new Rectangle(navPx + S(28), S(22), Math.Max(S(200), cw - navPx - S(52)), Math.Max(S(160), ch - S(44)));
+
+        Rectangle Content => ContentBoundsFor(NavW, ClientSize.Width, ClientSize.Height);
 
         public MainWindow(Settings settings, bool hidden = false)
         {
             st = settings;
+            Motion.SmoothUi = st.SmoothUi;
+            sidebarCollapsed = st.SidebarCollapsed;
             startHidden = hidden;
             Text = "Minibar";
             Icon = Theme.AppIcon;
@@ -106,12 +128,21 @@ namespace Minibar
             KeyPreview = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             using (var g = CreateGraphics()) s = g.DpiX / 96f;
+
+            navWidthSpring.Snap(sidebarCollapsed ? CollapsedNavW : ExpandedNavW);
+            navSelY.Snap(S(70));
+            pageTrans.Snap(1f);
+            for (int i = 0; i < navHoverAnims.Length; i++) navHoverAnims[i] = new TweenFloat(120f);
+            pageTrans.OnStep = v => LayoutPages(onlyActive: true);
+            pageTrans.OnDone = () => LayoutPages(onlyActive: false);
+
             ClientSize = new Size(W, H);
             fBody = Theme.Ui(10f);
             fSmall = Theme.Ui(9f);
             fTitle = Theme.UiTitle(15f);
             fH2 = Theme.UiSemi(10.5f);
-            fNav = Theme.Ui(10.5f);
+            fNav = Theme.Ui(10.25f);
+            fNavSemi = Theme.UiSemi(10.25f);
             fNavIcon = new Font(Theme.IconFont, 11f);
             fLogoText = Theme.UiTitle(13f);
 
@@ -126,9 +157,9 @@ namespace Minibar
             whatsNew = new WhatsNewOverlay(s) { Dock = DockStyle.Fill, Visible = false };
             whatsNew.Closed += () => Invalidate();
             Controls.Add(whatsNew);
-            ShowPage(0);
+            TextInputHelper.AttachAll(this);
+            ShowPage(0, animate: false);
 
-            // first look: find every app, read start-with-Windows, then keep the running state fresh while the window is open
             foreach (var a in apps) Apps.Locate(a, st, null);
             Rescan();
             foreach (var a in apps) Apps.ReadStartup(a, st, false);
@@ -136,7 +167,6 @@ namespace Minibar
             foreach (var a in AllRows) if (st.Releases.TryGetValue(a.Def.Name, out var packed)) a.Rel = Release.Unpack(packed);
             RefreshBackups();
             timer = new Timer { Interval = 1500 };
-            // minimized (or hidden to the tray): no full rescan, but a queued update still goes in once Pour is done
             timer.Tick += (o, e) => { if (Visible && WindowState != FormWindowState.Minimized) Rescan(); else { RunQueue(true); MaybeSelfLast(); } };
             timer.Start();
             if (st.BrightnessTray) { UpdateTray(); TrayPromote.Start(); }
@@ -144,7 +174,6 @@ namespace Minibar
             if (st.SyncBrightness) RefreshDisplaysQuick();
             else if (hidden && st.BrightnessTray)
             {
-                // Quiet brightness-only warm-up ~1.5 s after --tray startup (zero DDC/CI 0x60 or Hz queries)
                 var warmup = new Timer { Interval = 1500 };
                 warmup.Tick += (o, e) =>
                 {
@@ -157,13 +186,12 @@ namespace Minibar
             UpdateWmiWatcher();
         }
 
-        // --tray (start with Windows): only the tray icon, the window comes up when it's opened
         protected override void SetVisibleCore(bool value)
         {
             if (value && startHidden)
             {
                 startHidden = false;
-                if (!IsHandleCreated) CreateHandle();   // so "open Minibar again" and --exit still reach it
+                if (!IsHandleCreated) CreateHandle();
                 inTray = true;
                 trayMax = st.Window.Width < 0;
                 UpdateTray();
@@ -176,12 +204,12 @@ namespace Minibar
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Theme.ApplyTitleBar(Handle);   // dark / OLED / light caption (Win11)
+            Theme.ApplyTitleBar(Handle);
             try
             {
                 if (powerNotify != IntPtr.Zero) UnregisterPowerSettingNotification(powerNotify);
                 var g = VideoBrightnessGuid;
-                powerNotify = RegisterPowerSettingNotification(Handle, ref g, 0 /* DEVICE_NOTIFY_WINDOW_HANDLE */);
+                powerNotify = RegisterPowerSettingNotification(Handle, ref g, 0);
             }
             catch { powerNotify = IntPtr.Zero; }
         }
@@ -193,8 +221,6 @@ namespace Minibar
 
         protected override void WndProc(ref Message m)
         {
-            // a screen plugged in or out, or its resolution / refresh rate / scale changed: update the Displays cards (bursts come together)
-            // the brightness setting moved (Fn keys, Quick Settings): read the built-in panel now instead of at the next poll
             if (m.Msg == 0x0218 /* WM_POWERBROADCAST */ && m.WParam.ToInt64() == 0x8013 /* PBT_POWERSETTINGCHANGE */ && m.LParam != IntPtr.Zero)
             {
                 try
@@ -205,8 +231,6 @@ namespace Minibar
                 catch { }
             }
             if (m.Msg == 0x007E /* WM_DISPLAYCHANGE */ || m.Msg == 0x001A /* WM_SETTINGCHANGE */ || m.Msg == 0x02E0 /* WM_DPICHANGED */) DisplaysChanged();
-            // the X, Alt+F4 or the title bar menu: stay in the tray while the brightness slider is on
-            // (only these: the setup's WM_CLOSE, --exit, a self-update and the tray's Exit still quit)
             if (m.Msg == 0x0112 /* WM_SYSCOMMAND */ && ((long)m.WParam & 0xFFF0) == 0xF060 /* SC_CLOSE */ && TrayRules.CloseHides(st.BrightnessTray))
             {
                 HideToTray();
@@ -219,7 +243,6 @@ namespace Minibar
             }
             if (m.Msg == Native.WM_SHOWMINIBAR && Native.WM_SHOWMINIBAR != 0)
             {
-                // Minibar was opened again: bring this window up instead
                 closeWhenDone = false;
                 if (!Visible || WindowState == FormWindowState.Minimized) RestoreFromTray();
                 else
@@ -244,7 +267,6 @@ namespace Minibar
         {
             base.OnActivated(e);
             UpdateWmiWatcher();
-            // Defer refreshes cleanly after paint completes so restoring/activating never blocks UI rendering
             Ui(() =>
             {
                 var fizz = apps.FirstOrDefault(a => a.Def.Name == "Fizz");
@@ -252,7 +274,7 @@ namespace Minibar
                     Task.Run(() => { try { Apps.CheckFizz(fizz); } catch { } Ui(() => list.Invalidate()); });
                 Rescan();
                 MemoryTimer();
-                if (page == DisplaysPage) RefreshDisplays(false);   // brightness may have changed with the monitor's buttons or Fn keys
+                if (page == DisplaysPage) RefreshDisplays(false);
             });
         }
 
@@ -285,17 +307,17 @@ namespace Minibar
         {
             base.OnFormClosing(e);
             if (e.Cancel) return;
-            // an update is still going: finish it first (hidden), then close. Opening Minibar again brings it back.
-            // (Windows shutting down or Task Manager don't wait.)
             if (Volatile.Read(ref workers) > 0 && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
                 closeWhenDone = true;
                 if (tray != null) tray.Visible = false;
+                Motion.StopForWindow(this);
                 Hide();
                 return;
             }
             windowClosing = true;
+            Motion.FlushAll();
             timer?.Stop();
             dispDebounce?.Stop();
             nightTimer?.Stop(); nightTimer?.Dispose();
@@ -313,7 +335,6 @@ namespace Minibar
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             if (flyout != null) { flyout.Dispose(); flyout = null; }
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-            // never save the spot Windows parks minimized windows on: keep the last good one
             if (!TrayRules.Parked(b)) st.Window = WindowState == FormWindowState.Maximized ? new Rectangle(b.Location, new Size(-b.Width, -b.Height)) : b;
             st.Save();
         }
@@ -321,9 +342,13 @@ namespace Minibar
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (WindowState == FormWindowState.Minimized && st.MinimizeToTray && Visible) { HideToTray(); }
+            if (WindowState == FormWindowState.Minimized)
+            {
+                Motion.StopForWindow(this);
+                if (st.MinimizeToTray && Visible) HideToTray();
+            }
+            LayoutPages(onlyActive: false);
             RefreshSide(true);
-            // after the side menu is laid out again, so the dimmed backdrop behind What's new isn't stale
             if (whatsNew != null && whatsNew.Visible && WindowState != FormWindowState.Minimized)
                 whatsNew.RefreshBackdrop(CaptureClientBackdrop());
             Invalidate();
@@ -334,25 +359,34 @@ namespace Minibar
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
+            if (!Visible) Motion.StopForWindow(this);
             MemoryTimer();
             UpdateWmiWatcher();
         }
 
-        // ------------------------------------------------------------ the tray icon: one icon for minimize to tray (only while hidden)
-        // and the brightness slider (always there; left click opens the flyout)
+        // ------------------------------------------------------------ tray icon & flyout
         bool trayMax;
+
+        void RefreshLiveAppIcon()
+        {
+            try { Icon = Theme.AppIcon; } catch { }
+            if (tray != null)
+            {
+                try { tray.Icon = new Icon(Theme.AppIcon, SystemInformation.SmallIconSize); }
+                catch { tray.Icon = Theme.AppIcon; }
+            }
+        }
 
         void EnsureTray()
         {
             if (tray != null) return;
-            var menu = new ContextMenuStrip { Renderer = new DarkRenderer(), Font = Theme.Ui(10f), ShowImageMargin = false };
+            var menu = Menus.Make(s);
             menu.Items.Add("Open Minibar", null, (o, e) => RestoreFromTray());
             trayCheck = menu.Items.Add("Check for updates", null, (o, e) => { RestoreFromTray(); ShowPage(1); CheckForUpdates(true); });
             traySep = new ToolStripSeparator();
             menu.Items.Add(traySep);
             menu.Items.Add("Exit", null, (o, e) => Close());
-            // brightness slider on: just Open Minibar and Exit
-            menu.Opening += (o, e) => { trayCheck.Visible = !st.BrightnessTray; foreach (ToolStripItem it in menu.Items) it.ForeColor = Theme.Text; };
+            menu.Opening += (o, e) => { trayCheck.Visible = !st.BrightnessTray; traySep.Visible = !st.BrightnessTray; };
             tray = new NotifyIcon { Text = "Minibar", ContextMenuStrip = menu };
             try { tray.Icon = new Icon(Theme.AppIcon, SystemInformation.SmallIconSize); } catch { tray.Icon = Theme.AppIcon; }
             tray.MouseClick += (o, e) => { if (e.Button == MouseButtons.Left) TrayClick(); };
@@ -390,7 +424,6 @@ namespace Minibar
             {
                 if (!st.BrightnessTray) { RestoreFromTray(); return; }
                 EnsureFlyout();
-                // a second click closes it (the click itself already closed it by taking the focus away)
                 if (flyout.Visible) { flyout.CloseFlyout(); return; }
                 if (flyout.JustClosed) return;
                 flyout.Open(Cursor.Position, nightSession.DimNowActive);
@@ -412,10 +445,10 @@ namespace Minibar
             {
                 PopupMenu.CloseCurrent();
                 whatsNew?.CloseCard();
+                Motion.StopForWindow(this);
                 if (WindowState != FormWindowState.Minimized) trayMax = WindowState == FormWindowState.Maximized;
                 else trayMax = st.Window.Width < 0;
                 inTray = true;
-                // Hide without changing ShowInTaskbar (toggling ShowInTaskbar destroys & recreates the HWND, flashing white/black)
                 Hide();
                 UpdateTray();
                 UpdateWmiWatcher();
@@ -429,18 +462,16 @@ namespace Minibar
             inTray = false;
             if (!IsHandleCreated) CreateHandle();
             Theme.ApplyTitleBar(Handle);
-            // Still minimized (closed from the taskbar into the tray, or minimized to tray): Windows has to un-minimize it.
-            // Setting WindowState on a hidden window doesn't, so it stayed minimized, and WinForms then took the parked
-            // -32000 spot as the place to restore to, which put the window off every screen.
             if (Native.IsIconic(Handle))
             {
                 Native.ShowWindow(Handle, Native.SW_RESTORE);
-                max = WindowState == FormWindowState.Maximized;   // it comes back the way it was
+                max = WindowState == FormWindowState.Maximized;
             }
             WindowState = max ? FormWindowState.Maximized : FormWindowState.Normal;
             Show();
+            LayoutPages(onlyActive: false);
             Invalidate(true);
-            Update();   // finish painting cleanly in Theme.Bg before activating or running background updates
+            Update();
             Activate();
             try { Native.SetForegroundWindow(Handle); } catch { }
             UpdateTray();
@@ -452,9 +483,10 @@ namespace Minibar
             });
         }
 
-        // ------------------------------------------------------------ pages
+        // ------------------------------------------------------------ pages & smooth scrolling Settings container
         sealed class PagePanel : Panel
         {
+            public Label TitleLabel, SubLabel;
             public PagePanel()
             {
                 DoubleBuffered = true;
@@ -463,16 +495,114 @@ namespace Minibar
             protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(BackColor);
         }
 
+        sealed class SettingsBody : MbControl
+        {
+            public readonly Panel Inner;
+            readonly SmoothScroller sc;
+            int contentHeight;
+
+            public SettingsBody(float scale) : base(scale)
+            {
+                Inner = new PagePanel { Location = Point.Empty, BackColor = Theme.Bg };
+                Controls.Add(Inner);
+                sc = new SmoothScroller(this, () => contentHeight - Height) { S = v => S(v) };
+                sc.Scrolled += () =>
+                {
+                    if (Inner.Top != -sc.Value) Inner.Top = -sc.Value;
+                    Invalidate(new Rectangle(Math.Max(0, Width - S(14)), 0, S(14), Height));
+                };
+            }
+
+            public int InnerWidth => Math.Max(S(240), Width - S(16));
+
+            public void SetContentHeight(int h)
+            {
+                contentHeight = h;
+                Inner.Size = new Size(InnerWidth, Math.Max(Height, contentHeight));
+                WireWheelRecursive(Inner);
+                sc.Fit();
+            }
+
+            readonly HashSet<int> wheelWired = new HashSet<int>();
+            void WireWheelRecursive(Control c)
+            {
+                int id = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(c);
+                if (wheelWired.Add(id))
+                    c.MouseWheel += (o, e) => sc.Wheel(e.Delta, S(84));
+                foreach (Control k in c.Controls) WireWheelRecursive(k);
+            }
+
+            protected override void OnResize(EventArgs e)
+            {
+                base.OnResize(e);
+                Inner.Width = InnerWidth;
+                Inner.Height = Math.Max(Height, contentHeight);
+                sc.Fit();
+                Inner.Top = -sc.Value;
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.Clear(BackColor);
+                sc.DrawBar(e.Graphics);
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); sc.MouseDown(e); }
+            protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); sc.MouseMove(e); }
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); sc.MouseUp(e); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sc.Leave(); }
+            protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); sc.CaptureLost(); }
+            protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); sc.Wheel(e.Delta, S(84)); }
+            protected override void Dispose(bool disposing) { if (disposing) sc.Dispose(); base.Dispose(disposing); }
+        }
+
         Panel NewPage(string title, string subtitle, out Label sub)
         {
             var c = Content;
-            var p = new PagePanel { Location = c.Location, Size = c.Size, BackColor = Theme.Bg, Visible = false, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-            p.Controls.Add(new Label { Text = title, Font = fTitle, ForeColor = Theme.Text, AutoSize = true, Location = new Point(0, 0), BackColor = Theme.Bg });
+            var p = new PagePanel { Location = c.Location, Size = c.Size, BackColor = Theme.Bg, Visible = false };
+            var tl = new Label { Text = title, Font = fTitle, ForeColor = Theme.Text, AutoSize = true, Location = new Point(0, 0), BackColor = Theme.Bg };
+            p.TitleLabel = tl;
+            p.Controls.Add(tl);
             sub = new Label { Text = subtitle ?? "", Font = fSmall, ForeColor = Theme.Sub, AutoSize = false, Size = new Size(c.Width, S(28)), Location = new Point(0, S(39)), AutoEllipsis = true, BackColor = Theme.Bg, UseMnemonic = false, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            p.SubLabel = sub;
             p.Controls.Add(sub);
             Controls.Add(p);
             pagePanels.Add(p);
             return p;
+        }
+
+        void LayoutPages(bool onlyActive)
+        {
+            if (pagePanels.Count == 0) return;
+            var c = Content;
+            int slideOffset = pageTrans.IsAnimating ? (int)Math.Round((1f - pageTrans.Value) * S(7) * pageSlideDir) : 0;
+
+            for (int i = 0; i < pagePanels.Count; i++)
+            {
+                if (onlyActive && i != page) continue;
+                var p = pagePanels[i];
+                var targetBounds = i == page
+                    ? new Rectangle(c.X, c.Y + slideOffset, c.Width, c.Height)
+                    : c;
+                if (p.Bounds != targetBounds)
+                    p.Bounds = targetBounds;
+
+                if (p is PagePanel pp && pp.TitleLabel != null)
+                {
+                    if (i == page && pageTrans.IsAnimating)
+                    {
+                        float fade = Motion.Clamp01(0.25f + 0.75f * pageTrans.Value);
+                        pp.TitleLabel.ForeColor = Theme.Mix(Theme.Bg, Theme.Text, fade);
+                        if (pp.SubLabel != null) pp.SubLabel.ForeColor = Theme.Mix(Theme.Bg, Theme.Sub, fade);
+                    }
+                    else
+                    {
+                        pp.TitleLabel.ForeColor = Theme.Text;
+                        if (pp.SubLabel != null) pp.SubLabel.ForeColor = Theme.Sub;
+                    }
+                }
+            }
         }
 
         Label Lbl(Control p, string text, int x, int y, int w, int h, Color? color = null, Font f = null)
@@ -507,7 +637,7 @@ namespace Minibar
             if (show) appsUpdateAllBtn.Text = "Update all (" + readyAll + ")";
         }
 
-        // ------------------------------------------------------------ Displays: monitor info + brightness (nothing runs until the page is opened)
+        // ------------------------------------------------------------ Displays
         void BuildDisplays()
         {
             var p = NewPage("Displays", "", out dispSub);
@@ -552,7 +682,6 @@ namespace Minibar
             nightDragTimer = new Timer { Interval = NightDragMs };
             nightDragTimer.Tick += (o, e) =>
             {
-                // trailing edge of the drag rate limit: the newest slider value, then stop until it moves again
                 if (nightDragPending) { nightDragPending = false; ApplyNightNow(false); }
                 else nightDragTimer.Stop();
             };
@@ -571,7 +700,7 @@ namespace Minibar
             dsvc = new DisplayService(Ui);
             dsvc.Scanned += (g, list) =>
             {
-                if (g != dispGen) return;   // an older refresh or test fixture
+                if (g != dispGen) return;
                 dispState.MergeScanned(list, DateTime.UtcNow);
                 var snap = dispState.Snapshot();
                 dlist.SetDisplays(snap);
@@ -622,6 +751,7 @@ namespace Minibar
             {
                 dispState.MarkFailed(key);
                 dlist.MarkFailed(key);
+                flyout?.SyncBrightness(key, -1, null);
                 flyout?.SyncFailed(key);
                 DisplaysSub();
             };
@@ -643,7 +773,6 @@ namespace Minibar
             };
             dlist.InputSelected += (d, code) => dsvc.SetInput(d.Key, code);
 
-            // More display controls: support comes from the cached capabilities string; values are read only when the drawer opens
             dsvc.ExtrasCapsRead += (g, key, caps) =>
             {
                 if (g != dispGen) return;
@@ -655,7 +784,6 @@ namespace Minibar
             {
                 if (ok)
                 {
-                    // a new color preset often changes contrast and sharpness too: read them again
                     if (code == DdcCapabilities.VcpColorPreset) dsvc.ReadExtras(key);
                     return;
                 }
@@ -682,12 +810,11 @@ namespace Minibar
                 if (windowClosing) { wmiWatcher?.Stop(); if (ipoll != null) ipoll.Enabled = false; return; }
                 bool open = Visible && WindowState != FormWindowState.Minimized;
                 bool flyoutOpen = flyout != null && flyout.Visible;
-                if (!LiveBrightnessSources)   // tests: never read the real panel; only drive an injected fake poller
+                if (!LiveBrightnessSources)
                 {
                     if (ipoll != null) ipoll.Enabled = BrightnessPollRules.ShouldPoll(st.SyncBrightness, open && page == DisplaysPage, flyoutOpen);
                     return;
                 }
-                // the event watcher: cheap (no polling), so also while the window is open on any page
                 if (st.SyncBrightness || open || flyoutOpen)
                 {
                     if (wmiWatcher == null)
@@ -699,7 +826,6 @@ namespace Minibar
                 }
                 else wmiWatcher?.Stop();
 
-                // the poll fallback: only while Sync is on or the brightness is on screen (Displays page, tray flyout)
                 bool poll = BrightnessPollRules.ShouldPoll(st.SyncBrightness, open && page == DisplaysPage, flyoutOpen);
                 if (poll && ipoll == null)
                 {
@@ -711,10 +837,6 @@ namespace Minibar
             catch (Exception ex) { Log.Crash(ex); }
         }
 
-        // The built-in panel's brightness, from any of the three sources (event, power notification, poll). The store drops
-        // echoes and repeats; a real change updates Displays + tray, goes to every other screen when Sync is on (DisplayService
-        // keeps only the newest value per screen, so slow DDC/CI never builds a backlog), and counts as a manual change
-        // (clears Dim now, pauses the Night schedule for this cycle).
         public static bool LiveBrightnessSources = true;
 
         protected override void OnHandleDestroyed(EventArgs e)
@@ -734,7 +856,7 @@ namespace Minibar
             {
                 if (dispState.Displays.Count == 0 || dispState.Displays.Any(d => d.Internal && d.State == BrightState.Reading))
                 {
-                    pendingExternal = Tuple.Create(inst, pct);   // picked up when the reads finish
+                    pendingExternal = Tuple.Create(inst, pct);
                     if (dispState.Displays.Count == 0) RefreshDisplaysQuick();
                     return;
                 }
@@ -853,10 +975,6 @@ namespace Minibar
             nightCard?.SetStatus(null, false);
         }
 
-        // Night card changed (fade, times, per screen, a Night brightness slider). Inside the window it's evaluated right
-        // away instead of at the next 30 s tick: Instant or a finished fade = the exact night level, a fade in progress = its
-        // current step toward the new level (DimSchedule.FadeProgress). While a slider is dragged, writes go out at most every
-        // NightDragMs (leading + trailing edge) and nothing is saved; the release sends the final value to every screen.
         public const int NightDragMs = 100;
         Timer nightDragTimer;
         bool nightDragPending;
@@ -879,7 +997,7 @@ namespace Minibar
         void ApplyNightNow(bool final)
         {
             if (!st.NightDim) return;
-            nightSession.JoinMidFade();   // only matters if a time change moved the cycle start; a running fade keeps going
+            nightSession.JoinMidFade();
             EvaluateNightSchedule(forceReapply: true, forceWrite: final);
         }
 
@@ -970,7 +1088,6 @@ namespace Minibar
                 }
                 if (step >= totalSteps) dimStepTimer.Stop();
             };
-            // send first step right away
             step = 1;
             foreach (var kv in targets)
             {
@@ -1017,7 +1134,7 @@ namespace Minibar
             dispSub.Text = all.Count + (all.Count == 1 ? " display" : " displays") + "  ·  brightness changes apply right away";
         }
 
-        // ------------------------------------------------------------ Memory: RAM in use + the apps using the most (read only while the page shows)
+        // ------------------------------------------------------------ Memory
         void BuildMemory()
         {
             var p = NewPage("Memory", "The apps using the most memory. Updates every few seconds while this page is open.", out memSub);
@@ -1032,7 +1149,6 @@ namespace Minibar
             memTimer.Tick += (o, e) => msvc.Request();
         }
 
-        // reads only while the Memory page is on screen: nothing at all otherwise
         void MemoryTimer()
         {
             if (memTimer == null) return;
@@ -1052,15 +1168,12 @@ namespace Minibar
                 try { left = MemoryService.AskToClose(a); } catch (Exception ex) { Log.Crash(ex); left = -1; }
                 Ui(() =>
                 {
-                    // still there after a few seconds (it asked to save, or it only hid in the tray): offer Force close
                     mlist.SetStep(a, left == 0 ? CloseStep.None : left > 0 ? CloseStep.StillRunning : CloseStep.Failed);
                     msvc.Request();
                 });
             });
         }
 
-        // Clean RAM: only when he presses it. A short elevated copy of Minibar does the cleaning and exits;
-        // this (non-admin) window measures "in use" before and after, so the result shown is the real one.
         void CleanRam()
         {
             if (mlist.Cleaning) return;
@@ -1075,7 +1188,7 @@ namespace Minibar
                     var psi = new ProcessStartInfo(Application.ExecutablePath, RamCleaner.Switch) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
                     Process p;
                     try { p = Process.Start(psi); }
-                    catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { p = null; }   // he said no to the admin prompt
+                    catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { p = null; }
                     if (p == null) note = MemMath.CleanCancelled;
                     else
                     {
@@ -1085,7 +1198,7 @@ namespace Minibar
                             if (!p.WaitForExit(120000)) { note = MemMath.CleanFailed; goto done; }
                             if (p.ExitCode != 0) { note = MemMath.CleanFailed; goto done; }
                         }
-                        Thread.Sleep(800);   // let Windows' counters settle
+                        Thread.Sleep(800);
                         MemNative.Status(out _, out long after);
                         note = MemMath.CleanResult(before, after);
                         good = before - after >= MemMath.LittleFreed;
@@ -1111,12 +1224,22 @@ namespace Minibar
             });
         }
 
+        // ------------------------------------------------------------ Settings
+        SwatchRow swatchRow;
+
         void BuildSettings()
         {
-            var p = NewPage("Settings", "Everything here takes effect right away.", out _);
-            p.AutoScroll = true;
-            Ux.Dark(p);
-            int y = S(70), w = p.Width;
+            var pageRoot = NewPage("Settings", "Everything here takes effect right away.", out _);
+            var body = new SettingsBody(s)
+            {
+                Location = new Point(0, S(70)),
+                Size = new Size(pageRoot.Width, pageRoot.Height - S(70)),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+            };
+            pageRoot.Controls.Add(body);
+            var p = body.Inner;
+            int y = S(4), w = body.InnerWidth;
+
             var thL = Lbl(p, "Theme", 0, y, S(112), S(36), Theme.Text, fBody);
             thL.TextAlign = ContentAlignment.MiddleLeft;
             thL.Anchor = AnchorStyles.Top | AnchorStyles.Left;
@@ -1141,25 +1264,45 @@ namespace Minibar
 
             var accL = Lbl(p, "Accent colour", 0, y, S(112), S(36), Theme.Text, fBody);
             accL.TextAlign = ContentAlignment.MiddleLeft;
-            accL.Anchor = AnchorStyles.Top | AnchorStyles.Left;   // stretching with the window made it cover the swatches
-            var sw = new SwatchRow(s) { Location = new Point(S(112), y), Width = w - S(112), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            accL.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            swatchRow = new SwatchRow(s) { Location = new Point(S(112), y), Width = w - S(112), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             Theme.TryHex(st.Accent, out var cur);
-            sw.Value = st.Accent.Length == 0 ? Theme.DefaultAccent : cur;
-            sw.Picked += c =>
+            swatchRow.Value = st.Accent.Length == 0 ? Theme.DefaultAccent : cur;
+            swatchRow.Picked += c =>
             {
                 Theme.SetAccent(c);
                 st.Accent = c.ToArgb() == Theme.DefaultAccent.ToArgb() ? "" : Theme.Hex(c);
                 st.Save();
+                RefreshLiveAppIcon();
+                sideSig = null;
                 RefreshAll(this);
                 if (st.AutoSyncTheme) ApplyThemeToAllApps(quiet: true);
             };
-            p.Controls.Add(sw);
-            sw.BringToFront();
+            p.Controls.Add(swatchRow);
+            swatchRow.BringToFront();
             y += S(44);
 
             applyThemeNote = Lbl(p, "", S(112), y, w - S(112), S(18), Theme.Sub, fSmall);
             applyThemeNote.TextAlign = ContentAlignment.MiddleLeft;
             y += S(24);
+
+            smoothUiToggle = new Toggle("Smooth UI", s)
+            {
+                Location = new Point(0, y),
+                Width = w,
+                Hint = "Smooth animations and scrolling. Turn off for lower CPU use.",
+                Height = S(50),
+                On = st.SmoothUi,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            smoothUiToggle.Changed += () =>
+            {
+                st.SmoothUi = smoothUiToggle.On;
+                Motion.SmoothUi = st.SmoothUi;
+                st.Save();
+            };
+            p.Controls.Add(smoothUiToggle);
+            y += S(56);
 
             var autoSyncT = new Toggle("Auto-sync theme to apps", s) { Location = new Point(0, y), Width = w, Hint = "Updates your other apps automatically whenever you change theme or colour here", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             autoSyncT.On = st.AutoSyncTheme;
@@ -1172,10 +1315,12 @@ namespace Minibar
             trayT.Changed += () => { st.MinimizeToTray = trayT.On; st.Save(); };
             p.Controls.Add(trayT);
             y += S(56);
+
             var brT = new Toggle("Brightness slider in tray", s) { Location = new Point(0, y), Width = w, Hint = "A tray icon with a slider per screen. Closing the window keeps Minibar in the tray.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             brT.On = st.BrightnessTray;
             p.Controls.Add(brT);
             y += S(56);
+
             var bootT = new Toggle("Start Minibar with Windows (hidden in tray)", s) { Location = new Point(0, y), Width = w, Hint = "Only with the brightness slider. Nothing opens, the icon is just there.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             bootT.On = st.BrightnessTray && TrayStartup.IsOn;
             bootT.Enabled = st.BrightnessTray;
@@ -1187,11 +1332,13 @@ namespace Minibar
             brT.Changed += () => { SetBrightnessTray(brT.On); bootT.Enabled = brT.On; bootT.On = brT.On && TrayStartup.IsOn; };
             p.Controls.Add(bootT);
             y += S(56);
+
             var updT = new Toggle("Check for updates when Minibar opens", s) { Location = new Point(0, y), Width = w, Hint = "At most once an hour. Nothing installs unless you click Update or use Auto.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             updT.On = st.CheckUpdates;
             updT.Changed += () => { st.CheckUpdates = updT.On; st.Save(); };
             p.Controls.Add(updT);
             y += S(56);
+
             var smT = new Toggle("Show the apps in Windows search", s) { Location = new Point(0, y), Width = w, Hint = "Start menu shortcuts, so typing \"Pulp\" in search opens it. Off removes them.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             smT.On = st.StartMenu;
             smT.Changed += () => { st.StartMenu = smT.On; st.Save(); StartMenu.Reset(); SyncStartMenu(); };
@@ -1238,6 +1385,9 @@ namespace Minibar
             debugNote.TextAlign = ContentAlignment.MiddleLeft;
             y += S(38);
             Lbl(p, "Copies app versions and recent errors to paste in Discord", 0, y, w, S(24), Theme.Dim, fSmall);
+            y += S(34);
+
+            body.SetContentHeight(y);
         }
 
         void ApplyThemeToAllApps(bool quiet)
@@ -1361,14 +1511,12 @@ namespace Minibar
                     foreach (var a in AllRows)
                     {
                         if (!results.TryGetValue(a.Def.Name, out var r)) continue;
-                        // a failed check keeps what was known before (offline shouldn't hide a known update)
                         if (r.Problem != null && r.Problem != "missing" && a.Rel != null && a.Rel.Problem == null) continue;
                         a.Rel = r;
                         st.Releases[a.Def.Name] = r.Pack();
                         if (r.Problem == null || r.Problem == "missing") anyOk = true;
                     }
                     if (anyOk) st.LastCheck = DateTime.UtcNow;
-                    // a newer release than the one he went back from: Auto may install again
                     foreach (var a in AllRows)
                         if (st.Skip.TryGetValue(a.Def.Name, out var sk) && a.Rel?.Tag != null && a.Rel.Problem == null && !string.Equals(a.Rel.Tag, sk, StringComparison.OrdinalIgnoreCase))
                             st.Skip.Remove(a.Def.Name);
@@ -1376,7 +1524,6 @@ namespace Minibar
                     UpdateCheckedText();
                     list.Invalidate();
                     ulist.Invalidate();
-                    // Auto: install by itself, one app after another (Minibar itself last, since it restarts)
                     var autoList = apps.Where(AutoMay).ToList();
                     foreach (var a in autoList) if (!updateQueue.Contains(a)) updateQueue.Enqueue(a);
                     if (AutoMay(self)) selfAfterAll = true;
@@ -1386,13 +1533,10 @@ namespace Minibar
             });
         }
 
-        // Auto installs this app's update now: switched on, an update is there, and it's not the release he went back from
         bool AutoMay(AppInfo a) =>
             st.AutoUpdate.Contains(a.Def.Name) && Updater.CanUpdate(a)
             && !(st.Skip.TryGetValue(a.Def.Name, out var sk) && string.Equals(sk, a.Rel?.Tag, StringComparison.OrdinalIgnoreCase));
 
-        // runs an install / update / rollback on a foreground thread (closing Minibar waits for it, see OnFormClosing),
-        // holding UpdateLock so the setup can tell. done(err) runs on the UI thread.
         void RunWorker(string name, Action work, Action<Exception> done)
         {
             Interlocked.Increment(ref workers);
@@ -1422,7 +1566,6 @@ namespace Minibar
             th.Start();
         }
 
-        // while Minibar replaces itself nothing else starts (it closes as soon as it's done)
         bool SelfBusy(AppInfo a)
         {
             if (!self.Updating) return false;
@@ -1430,7 +1573,6 @@ namespace Minibar
             return true;
         }
 
-        // an app that isn't on this PC: download it from GitHub, put it next to Minibar, start it (Fizz waits for its notice)
         void InstallNew(AppInfo a)
         {
             if (a.Found || a.Busy != null || a.Updating || SelfBusy(a)) return;
@@ -1466,12 +1608,9 @@ namespace Minibar
                 });
         }
 
-        // installs run on a foreground thread: closing Minibar mid-update still lets it finish (or undo) cleanly
         void StartInstall(AppInfo a)
         {
             if (a.Updating || a.Busy != null || !Updater.CanUpdate(a) || SelfBusy(a)) return;
-            // a running app is closed (cleanly first), updated and opened again the way it was running (Updater.Apply).
-            // Only Pour mid-download and Blend mid-export wait: the update goes in by itself once that is done.
             if (Apps.BusyWithWork(a))
             {
                 a.Queued = true;
@@ -1491,11 +1630,11 @@ namespace Minibar
                     a.Busy = null;
                     a.Updating = false;
                     a.Version = a.Exe != null ? Apps.VersionText(a.Exe) : null;
-                    a.Icon?.Dispose(); a.Icon = null;   // the new exe may have a new icon
+                    a.Icon?.Dispose(); a.Icon = null;
                     if (err != null) Fail(a, err);
                     else
                     {
-                        if (st.Skip.Remove(a.Def.Name)) st.Save();   // he updated on purpose: Auto may follow again
+                        if (st.Skip.Remove(a.Def.Name)) st.Save();
                         a.Note = a.Def.Name + " updated to v" + target + ". Your settings were kept."; a.NoteUntil = DateTime.Now.AddSeconds(10); RepaintLater(10200);
                     }
                     RefreshBackups();
@@ -1510,7 +1649,6 @@ namespace Minibar
         void StartSelfUpdate()
         {
             if (self.Updating || !Updater.CanUpdate(self)) return;
-            // it closes Minibar when it's done, so it waits for nothing else to be running
             if (Volatile.Read(ref workers) > 0 || apps.Any(x => x.Updating))
             {
                 Fail(self, new InvalidOperationException("Wait for the other update to finish, then update Minibar."));
@@ -1518,7 +1656,7 @@ namespace Minibar
                 return;
             }
             self.Updating = true;
-            Updater.SelfArgsExtra = Visible ? "" : " " + TrayRules.HiddenArg;   // hidden in the tray: the new Minibar starts there too
+            Updater.SelfArgsExtra = Visible ? "" : " " + TrayRules.HiddenArg;
             self.Busy = "Downloading…";
             ulist.Invalidate();
             RunWorker("Minibar self-update",
@@ -1529,7 +1667,7 @@ namespace Minibar
                     self.Busy = null;
                     if (err != null) { Fail(self, err); ulist.Invalidate(); return; }
                     closeWhenDone = false;
-                    Close();   // the new Minibar is already starting and waits for this one to exit
+                    Close();
                 });
         }
 
@@ -1551,7 +1689,6 @@ namespace Minibar
                     if (err != null) Fail(a, err);
                     else
                     {
-                        // he went back on purpose: Auto mustn't reinstall the release he left (a newer one is fine)
                         if (a.Rel?.Tag != null && a.Rel.Problem == null) { st.Skip[a.Def.Name] = a.Rel.Tag; st.Save(); }
                         a.Note = a.Def.Name + " is back on " + label + "."; a.NoteUntil = DateTime.Now.AddSeconds(10); RepaintLater(10200);
                     }
@@ -1663,10 +1800,17 @@ namespace Minibar
                         {
                             var fresh = Settings.Load();
                             st.CopyFrom(fresh);
+                            Motion.SmoothUi = st.SmoothUi;
+                            if (smoothUiToggle != null) smoothUiToggle.On = st.SmoothUi;
+                            sidebarCollapsed = st.SidebarCollapsed;
+                            navWidthSpring.Snap(sidebarCollapsed ? CollapsedNavW : ExpandedNavW);
                             if (Theme.TryHex(st.Accent, out var col) && st.Accent.Length > 0) Theme.SetAccent(col); else Theme.SetAccent(Theme.DefaultAccent);
+                            if (swatchRow != null) swatchRow.Value = Theme.Accent;
+                            RefreshLiveAppIcon();
                             var tm = Theme.ParseMode(st.Theme);
                             if (themePick != null) themePick.Index = (int)tm;
                             ApplyTheme(tm);
+                            LayoutPages(onlyActive: false);
                             RefreshAll(this);
                         }
                         backupNote.ForeColor = ok ? Theme.AccentText : Theme.Red;
@@ -1705,7 +1849,6 @@ namespace Minibar
             catch (Exception ex) { Log.Crash(ex); }
         }
 
-        // queued updates (Pour downloading): go in once it's idle. refresh = the processes weren't just scanned (minimized)
         void RunQueue(bool refresh)
         {
             try
@@ -1731,7 +1874,6 @@ namespace Minibar
             if (page == DisplaysPage) RefreshDisplays(false); else dispStale = true;
         }
 
-        // Fizz starts through a scheduled task; asking schtasks takes a moment, so it runs in the background
         void QueryTasks()
         {
             foreach (var a in apps.Where(x => x.Def.TaskName != null))
@@ -1762,7 +1904,6 @@ namespace Minibar
             t.Start();
         }
 
-        // run an action off the UI thread, showing "busy" on the card meanwhile
         void Background(AppInfo a, string busy, Action work, Action after = null)
         {
             if (a.Busy != null) return;
@@ -1803,7 +1944,6 @@ namespace Minibar
                             bool on = a.Startup != true;
                             string kept = st.RunCmd.TryGetValue(a.Def.Name, out var k) ? k : null;
                             Tuple<bool, string> remember = null;
-                            // the registry work runs in the background; settings.ini only changes here on the UI thread
                             Background(a, on ? "Turning on…" : "Turning off…",
                                 () => { remember = Apps.SetStartup(a, kept, on); Apps.ReadStartup(a, st, true); },
                                 () =>
@@ -1843,7 +1983,6 @@ namespace Minibar
             })
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                // renamed downloads ("Pulp (2).exe") are fine: what counts is what the exe says it is
                 if (!Apps.IsAppExe(dlg.FileName, a.Def))
                 {
                     Fail(a, new InvalidOperationException("That isn't " + a.Def.Name + ". Pick " + a.Def.Name + ".exe (it may be called something like \"" + a.Def.Name + " (2).exe\")."));
@@ -1865,14 +2004,15 @@ namespace Minibar
         void BuildSide()
         {
             fSideHead = Theme.UiSemi(9f);
-            fSideName = Theme.UiSemi(9.5f);
-            fSideDev = Theme.UiSemi(9f);
-            fSideSmall = Theme.Ui(9f);
+            fSideName = Theme.UiSemi(9.25f);
+            fSideDev = Theme.UiSemi(8.75f);
+            fSideSmall = Theme.Ui(8.5f);
+            fLowPill = Theme.UiSemi(8.25f);
             fSideBolt = new Font(Theme.IconFont, 8.5f);
             fSideIcon = new Font(Theme.IconFont, 10f);
             FlatBtn Btn(string text, bool primary, Action click)
             {
-                var b = new FlatBtn(text, s, primary) { BackColor = Theme.Nav, Visible = false, Font = Theme.UiSemi(9.5f), TabStop = false };
+                var b = new FlatBtn(text, s, primary) { BackColor = Theme.Nav, Visible = false, Font = Theme.UiSemi(9.25f), TabStop = false };
                 b.Click += (o, e) => { try { click(); } catch (Exception ex) { Log.Crash(ex); } };
                 Controls.Add(b);
                 return b;
@@ -1882,19 +2022,16 @@ namespace Minibar
             updateAllBtn = Btn("Update all", true, UpdateAll);
         }
 
-        // reads Juice's and Refill's status files and lays the blocks out; repaints only when something shows differently
         void RefreshSide(bool force)
         {
             try
             {
-                if (undoBtn == null) return;   // still being built
+                if (undoBtn == null) return;
                 var now = DateTime.UtcNow;
 
-                // Devices: Juice running and writing its status file
                 var juice = apps.FirstOrDefault(a => a.Def.Name == "Juice");
                 devices = juice != null && juice.Found && juice.Running ? SideMenu.ParseJuice(SideMenu.ReadSmall(Path.Combine(juice.DataDir, "status.txt"))) : new List<Device>();
 
-                // Refill: status file there, its exe there, and Refill running
                 RefillStatus r = null;
                 if (SideMenu.RefillRunning())
                 {
@@ -1908,46 +2045,52 @@ namespace Minibar
                 side = SideMenu.Arrange(ClientSize.Height, s, devices.Count, refill != null, ready > 0 && !busy && !checking);
                 shownDevices = SideMenu.Pick(devices, side.DevicesShown);
 
-                // the buttons
-                int bx = S(18), bw = NavW - S(36), half = (bw - S(8)) / 2;
-                bool showRefill = side.RefillTop >= 0;
+                bool sideExpanded = !sidebarCollapsed && ExpandFrac >= 0.92f;
+                int bx = S(14), bw = ExpandedNavW - S(28), half = (bw - S(6)) / 2;
+                bool showRefill = sideExpanded && side.RefillTop >= 0;
                 if (showRefill)
                 {
                     int by = side.RefillTop + S(SideMenu.RefillH) - S(32);
                     undoBtn.Bounds = new Rectangle(bx, by, half, S(32));
-                    pauseBtn.Bounds = new Rectangle(bx + half + S(8), by, bw - half - S(8), S(32));
+                    pauseBtn.Bounds = new Rectangle(bx + half + S(6), by, bw - half - S(6), S(32));
                     bool paused = SideMenu.IsPaused(refill, now);
                     pauseBtn.Text = paused ? (refill.Paused == "off" ? "Turn on" : "Resume") : "Pause";
                     undoBtn.Enabled = !refillBusy && !string.IsNullOrEmpty(refill.LastFile);
                     pauseBtn.Enabled = !refillBusy;
                 }
                 undoBtn.Visible = pauseBtn.Visible = showRefill;
-                if (side.CardButton)
+
+                bool showCardBtn = sideExpanded && side.CardButton;
+                if (showCardBtn)
                 {
-                    updateAllBtn.Bounds = new Rectangle(S(24), side.CardTop + side.CardHeight - S(12) - S(32), NavW - S(48), S(32));
+                    updateAllBtn.Bounds = new Rectangle(S(20), side.CardTop + side.CardHeight - S(12) - S(32), ExpandedNavW - S(40), S(32));
                     updateAllBtn.Enabled = true;
                 }
-                updateAllBtn.Visible = side.CardButton;
+                updateAllBtn.Visible = showCardBtn;
 
-                string sig = string.Join("|", side.DevicesTop, side.DevicesShown, side.RefillTop, side.CardTop, side.CardButton, ready, busy, checking,
+                string sig = string.Join("|", sidebarCollapsed, ExpandFrac.ToString("0.00"), side.DevicesTop, side.DevicesShown, side.RefillTop, side.CardTop, side.CardButton, ready, busy, checking,
                     string.Join(",", shownDevices.Select(d => d.Type + d.Percent + d.Charging + d.Name)),
                     refill == null ? "" : SideMenu.RefillBadge(refill, now) + SideMenu.RefillLine(refill, now) + refillBusy,
                     st.LastCheck == DateTime.MinValue ? "" : SideMenu.Ago(now - st.LastCheck), Theme.Accent.ToArgb());
                 if (force || sig != sideSig)
                 {
                     sideSig = sig;
-                    Invalidate(new Rectangle(0, 0, NavW, ClientSize.Height));
+                    Invalidate(new Rectangle(0, 0, Math.Max(NavW, ExpandedNavW) + S(2), ClientSize.Height));
                 }
             }
             catch (Exception ex) { Log.Crash(ex); }
         }
 
-        void DrawSide(Graphics g)
+        void DrawSide(Graphics g, float ef)
         {
+            if (ef < 0.35f) return; // Hidden when sidebar is collapsed (including low-battery pills)
             try
             {
+                var stClip = g.Save();
+                g.SetClip(new Rectangle(0, S(SideMenu.NavItemsBottom), Math.Max(0, NavW - S(4)), ClientSize.Height - S(SideMenu.NavItemsBottom)));
+
                 var now = DateTime.UtcNow;
-                int x = S(18), w = NavW - S(36);
+                int x = S(14), w = ExpandedNavW - S(28);
                 var left = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
                 var right = TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
 
@@ -1959,59 +2102,89 @@ namespace Minibar
                     foreach (var d in shownDevices)
                     {
                         Color c = d.Low ? Theme.Red : Theme.Accent;
-                        TextRenderer.DrawText(g, SideMenu.Glyph(d.Type), fSideIcon, new Rectangle(x - S(2), y, S(22), S(22)), Theme.Sub, Ux.C);
+                        TextRenderer.DrawText(g, SideMenu.Glyph(d.Type), fSideIcon, new Rectangle(x - S(2), y, S(20), S(22)), d.Low ? Theme.Red : Theme.Sub, Ux.C);
                         string pct = d.Percent + "%";
-                        int pw = TextRenderer.MeasureText(g, pct, fSideHead, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(2);
-                        TextRenderer.DrawText(g, pct, fSideHead, new Rectangle(x + w - pw, y, pw, S(22)), d.Low ? Theme.Red : Theme.Sub, right | TextFormatFlags.NoPadding);
+
+                        int pw;
+                        if (d.Low)
+                        {
+                            // Crisp low-battery warning pill (<= 20%, hidden when collapsed)
+                            pw = TextRenderer.MeasureText(g, pct, fLowPill, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(12);
+                            var lowPill = new Rectangle(x + w - pw, y + S(2), pw, S(18));
+                            Surface.FillRound(g, lowPill, Color.FromArgb(Theme.IsLight ? 34 : 44, Theme.Red), S(9));
+                            Surface.StrokeRound(g, new RectangleF(lowPill.X + 0.5f, lowPill.Y + 0.5f, lowPill.Width - 1f, lowPill.Height - 1f), Color.FromArgb(100, Theme.Red), S(9), Math.Max(1f, s));
+                            TextRenderer.DrawText(g, pct, fLowPill, lowPill, Theme.Red, Ux.C);
+                        }
+                        else
+                        {
+                            pw = TextRenderer.MeasureText(g, pct, fSideHead, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(2);
+                            TextRenderer.DrawText(g, pct, fSideHead, new Rectangle(x + w - pw, y, pw, S(22)), Theme.Sub, right | TextFormatFlags.NoPadding);
+                        }
+
                         int bolt = d.Charging ? S(13) : 0;
-                        if (d.Charging) TextRenderer.DrawText(g, "\uE945", fSideBolt, new Rectangle(x + w - pw - bolt, y, bolt, S(22)), Theme.AccentText, Ux.C);   // lightning bolt
-                        TextRenderer.DrawText(g, d.Name, fSideDev, new Rectangle(x + S(24), y, w - S(24) - pw - bolt - S(3), S(22)), Theme.Text, left | TextFormatFlags.NoPadding);
-                        var track = new RectangleF(x + S(24), y + S(26), w - S(24), S(5));
-                        Theme.Fill(g, track, Theme.Bar, S(2.5f));
-                        float fw = Math.Max(S(5), track.Width * d.Percent / 100f);
-                        Theme.Fill(g, new RectangleF(track.X, track.Y, fw, track.Height), c, S(2.5f));
+                        if (d.Charging) TextRenderer.DrawText(g, "\uE945", fSideBolt, new Rectangle(x + w - pw - bolt, y, bolt, S(22)), Theme.AccentText, Ux.C);
+                        TextRenderer.DrawText(g, d.Name, fSideDev, new Rectangle(x + S(22), y, Math.Max(S(24), w - S(22) - pw - bolt - S(3)), S(22)), Theme.Text, left | TextFormatFlags.NoPadding);
+
+                        var track = new RectangleF(x + S(22), y + S(26), w - S(22), S(5));
+                        Surface.FillRound(g, track, Theme.Bar, S(2.5f));
+                        string devKey = d.Type + ":" + d.Name;
+                        if (!devBars.TryGetValue(devKey, out var db)) { db = new SpringFloat(22f, 0.004f); db.Snap(d.Percent / 100f); devBars[devKey] = db; }
+                        float frac = db.Update(d.Percent / 100f, this);
+                        float fw = Math.Max(S(5), track.Width * frac);
+                        Surface.FillRound(g, new RectangleF(track.X, track.Y, Math.Min(track.Width, fw), track.Height), c, S(2.5f));
                         y += S(SideMenu.DevRow);
                     }
                 }
                 if (side.DividerY >= 0)
-                    using (var pen = new Pen(Theme.SideLine, Math.Max(1, s))) g.DrawLine(pen, x, side.DividerY, x + w, side.DividerY);
+                    g.DrawLine(Surface.Pen(Theme.SideLine, Math.Max(1f, s)), x, side.DividerY, x + w, side.DividerY);
 
                 if (side.RefillTop >= 0 && refill != null)
                 {
                     int y = side.RefillTop;
                     TextRenderer.DrawText(g, "Refill", fSideHead, new Rectangle(x, y, w / 2, S(22)), Theme.Sub, left);
-                    TextRenderer.DrawText(g, SideMenu.RefillBadge(refill, now), fSideSmall, new Rectangle(x + w / 3, y, w - w / 3, S(22)), Theme.Sub, right);
+                    string badge = SideMenu.RefillBadge(refill, now);
+                    int bdw = TextRenderer.MeasureText(g, badge, fSideSmall, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + S(12);
+                    var bdr = new Rectangle(x + w - bdw, y + S(2), bdw, S(18));
+                    Surface.FillRound(g, bdr, Theme.Pill, S(9));
+                    TextRenderer.DrawText(g, badge, fSideSmall, bdr, Theme.Sub, Ux.C);
                     TextRenderer.DrawText(g, SideMenu.RefillLine(refill, now), fSideName, new Rectangle(x, y + S(24), w, S(22)), Theme.Text, left);
                 }
 
-                // the update card
-                var card = new Rectangle(S(12), side.CardTop, NavW - S(24), side.CardHeight);
-                Theme.Fill(g, card, Theme.SideCard, S(8));
-                Theme.Stroke(g, card, Theme.SideEdge, S(8), Math.Max(1, s));
+                // Elevated Update card with Surface.cs sheen & top rim
+                var card = new RectangleF(S(10), side.CardTop, ExpandedNavW - S(20), side.CardHeight);
+                Surface.DrawCard(g, card, S(9), s, 0f, false, Theme.SideCard, Theme.SideEdge);
                 int ready = ReadyCount();
                 bool ever = st.LastCheck != DateTime.MinValue;
                 string title = SideMenu.UpdateTitle(ready, checking, UpdatesBusy, ever);
                 string sub = UpdatesBusy ? (apps.Any(a => a.Queued) ? "Waiting for " + apps.First(a => a.Queued).Def.Name : "Settings are kept")
                     : checking ? "Asking GitHub" : ever ? "Checked " + SideMenu.Ago(now - st.LastCheck) : "Check on the Updates page";
-                Theme.Disc(g, new PointF(card.X + S(16), card.Y + S(12) + S(11)), S(4), ever || checking || UpdatesBusy ? Theme.Accent : Theme.Dim);
-                TextRenderer.DrawText(g, title, fSideName, new Rectangle(card.X + S(26), card.Y + S(12), card.Width - S(34), S(22)), Theme.Text, left);
-                TextRenderer.DrawText(g, sub, fSideSmall, new Rectangle(card.X + S(12), card.Y + S(36), card.Width - S(20), S(20)), Theme.Sub, left);
+                Theme.Disc(g, new PointF(card.X + S(14), card.Y + S(12) + S(11)), S(3.8f), ready > 0 || ever || checking || UpdatesBusy ? Theme.Accent : Theme.Dim);
+                TextRenderer.DrawText(g, title, fSideName, new Rectangle((int)card.X + S(24), (int)card.Y + S(12), (int)card.Width - S(30), S(22)), Theme.Text, left);
+                TextRenderer.DrawText(g, sub, fSideSmall, new Rectangle((int)card.X + S(12), (int)card.Y + S(36), (int)card.Width - S(18), S(20)), Theme.Sub, left);
+
+                g.Restore(stClip);
             }
             catch (Exception ex) { Log.Crash(ex); }
         }
 
-        void DrawBadge(Graphics g, Rectangle navItem, int n)
+        void DrawBadge(Graphics g, Rectangle navItem, int n, float ef)
         {
             if (n <= 0) return;
+            if (ef < 0.45f)
+            {
+                // Collapsed rail: compact accent indicator dot on the Updates icon
+                var dotC = new PointF(navItem.Right - S(7), navItem.Y + S(8));
+                Theme.Disc(g, dotC, S(4.5f), Theme.Nav);
+                Theme.Disc(g, dotC, S(3.3f), Theme.Accent);
+                return;
+            }
             string t = n > 9 ? "9+" : n.ToString();
             float d = S(20), wd = n > 9 ? S(26) : d;
             var r = new RectangleF(navItem.Right - S(10) - wd, navItem.Y + (navItem.Height - d) / 2f, wd, d);
-            Theme.Fill(g, r, Theme.Accent, d / 2f);
-            TextRenderer.DrawText(g, t, fSideHead, Rectangle.Round(r), Theme.Ink, Ux.C);
+            Surface.FillRound(g, r, Theme.Accent, d / 2f);
+            TextRenderer.DrawText(g, t, fSideHead, Rectangle.Round(r), Theme.OnAccent, Ux.C);
         }
 
-        // Update all: every app with an update, one by one in order (a running app closes and reopens, Pour waits if busy),
-        // and Minibar itself last, once the others are done (it restarts)
         void UpdateAll()
         {
             updateQueue.Clear();
@@ -2063,7 +2236,6 @@ namespace Minibar
             RefreshSide(true);
         }
 
-        // Refill.exe --undo-last / --pause 60 / --resume, in the background; the block updates from Refill's status file
         void RunRefill(string args)
         {
             var r = refill;
@@ -2083,21 +2255,62 @@ namespace Minibar
             });
         }
 
-        // for the offscreen renders and tests
         public void RefreshSideForTest() => RefreshSide(true);
         public SideLayout SideForTest => side;
         public List<Device> ShownDevicesForTest => shownDevices;
         public IEnumerable<Control> SideButtonsForTest => new Control[] { undoBtn, pauseBtn, updateAllBtn };
 
-        // ------------------------------------------------------------ nav
-        Rectangle NavItem(int i) => new Rectangle(S(10), S(70) + i * S(40), NavW - S(20), S(36));
+        // ------------------------------------------------------------ Tonic 168px -> 52px Collapsible Sidebar & Spring Nav Pill
+        Rectangle LogoRect() => new Rectangle(PillPad, S(16), NavW - PillPad * 2, S(38));
+        Rectangle NavItem(int i) => new Rectangle(PillPad, S(70) + i * S(40), NavW - PillPad * 2, S(36));
 
-        void ShowPage(int i)
+        void ToggleSidebar()
         {
+            sidebarCollapsed = !sidebarCollapsed;
+            st.SidebarCollapsed = sidebarCollapsed;
+            st.Save();
+            float targetW = sidebarCollapsed ? CollapsedNavW : ExpandedNavW;
+            navWidthSpring.Update(targetW, this);
+            LayoutPages(onlyActive: false);
+            RefreshSide(true);
+            UpdateNavTooltip();
+            Invalidate();
+        }
+
+        void UpdateNavTooltip()
+        {
+            string key = hoverLogo ? (sidebarCollapsed ? "logo:1" : "logo:0")
+                : (hoverNav >= 0 && sidebarCollapsed) ? "nav:" + hoverNav
+                : "";
+            if (key == lastNavTip) return;
+            lastNavTip = key;
+            if (hoverLogo) tips.SetToolTip(this, sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar");
+            else if (hoverNav >= 0 && hoverNav < pages.Length && sidebarCollapsed) tips.SetToolTip(this, pages[hoverNav]);
+            else tips.SetToolTip(this, null);
+        }
+
+        void ShowPage(int i, bool animate = true)
+        {
+            if (i < 0 || i >= pagePanels.Count) return;
             whatsNew?.CloseCard();
+            bool changed = i != page;
+            int prev = page;
             page = i;
             for (int k = 0; k < pagePanels.Count; k++) pagePanels[k].Visible = k == i;
-            UpdateWmiWatcher();   // the internal-panel poll runs on the Displays page (or with Sync on)
+
+            if (changed && animate && Motion.CanAnimateOwner(this))
+            {
+                pageSlideDir = i > prev ? 1 : -1;
+                pageTrans.Start(0f, 1f, 160f, this);
+                LayoutPages(onlyActive: true);
+            }
+            else
+            {
+                pageTrans.Snap(1f);
+                LayoutPages(onlyActive: false);
+            }
+
+            UpdateWmiWatcher();
             if (i == 1) { RefreshBackups(); UpdateCheckedText(); }
             if (i == DisplaysPage && dispStale) RefreshDisplays(false);
             MemoryTimer();
@@ -2129,49 +2342,168 @@ namespace Minibar
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            // Advance sidebar width layout smoothly if collapsing/expanding
+            float targetNavW = sidebarCollapsed ? CollapsedNavW : ExpandedNavW;
+            bool wasAnimNav = navWidthSpring.IsAnimating;
+            navWidthSpring.Update(targetNavW, this);
+            if (wasAnimNav || navWidthSpring.IsAnimating)
+            {
+                LayoutPages(onlyActive: navWidthSpring.IsAnimating);
+                RefreshSide(false);
+            }
+
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(Theme.Bg);
-            using (var b = new SolidBrush(Theme.Nav)) g.FillRectangle(b, 0, 0, NavW, ClientSize.Height);
-            // OLED / Light: the title bar is the same colour as the window, so a hairline marks where it ends
+            g.FillRectangle(Surface.Brush(Theme.Nav), 0, 0, NavW, ClientSize.Height);
+
+            // OLED / Light: crisp 1px hairline under the title bar + subtle nav edge below row 0
             if (Theme.Hairline != Color.Empty)
             {
-                g.SmoothingMode = SmoothingMode.None;   // a crisp 1px line, not two half-tone rows
-                using (var b = new SolidBrush(Theme.Hairline)) g.FillRectangle(b, 0, 0, ClientSize.Width, Math.Max(1, S(1)));
+                g.SmoothingMode = SmoothingMode.None;
+                int hlPx = Math.Max(1, S(1));
+                g.FillRectangle(Surface.Brush(Theme.Hairline), 0, 0, ClientSize.Width, hlPx);
+                g.FillRectangle(Surface.Brush(Theme.Hairline), NavW - hlPx, hlPx, hlPx, ClientSize.Height - hlPx);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
             }
-            Theme.DrawLogo(g, new RectangleF(S(18), S(20), S(30), S(30)));
-            TextRenderer.DrawText(g, "Minibar", fLogoText, new Rectangle(S(56), S(18), S(116), S(34)), Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            float ef = ExpandFrac;
+            var labelClip = new Rectangle(0, 0, Math.Max(0, NavW - S(8)), ClientSize.Height);
+            const TextFormatFlags clipFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+
+            // Tonic-style collapsible header button: accent-following 4x logo + white glyph toggle
+            var lr = LogoRect();
+            if (downLogo) Surface.FillRound(g, lr, Theme.CardHover, S(7));
+            else if (hoverLogo) Surface.FillRound(g, lr, Theme.NavHover, S(7));
+
+            float logoSz = S(28);
+            float logoCollapsedX = lr.X + (lr.Width - logoSz) / 2f;
+            float logoExpandedX = lr.X + S(4);
+            float logoX = logoCollapsedX + (logoExpandedX - logoCollapsedX) * ef;
+            float logoY = lr.Y + (lr.Height - logoSz) / 2f;
+            Theme.DrawLogo(g, new RectangleF(logoX, logoY, logoSz, logoSz));
+
+            if (ef > 0.08f)
+            {
+                var stSave = g.Save();
+                g.SetClip(labelClip);
+                TextRenderer.DrawText(g, "Minibar", fLogoText, new Rectangle(lr.X + S(38), lr.Y, ExpandedNavW - S(52), lr.Height), Theme.Text, clipFlags);
+                if (hoverLogo && ef > 0.7f)
+                {
+                    // Subtle clean collapse chevron hint on hover (white glyph on Dark/OLED, crisp ink on Light)
+                    Color chevCol = Theme.IsLight ? Color.FromArgb(160, Theme.Sub) : Color.FromArgb(180, Color.White);
+                    float cx = lr.Right - S(11), cy = lr.Y + lr.Height / 2f, cr = S(3.2f);
+                    using (var pen = new Pen(chevCol, Math.Max(1.3f, s * 1.3f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                        g.DrawLines(pen, new[] { new PointF(cx + cr * 0.5f, cy - cr), new PointF(cx - cr * 0.5f, cy), new PointF(cx + cr * 0.5f, cy + cr) });
+                }
+                g.Restore(stSave);
+            }
+
+            // Inactive hover pills
             for (int i = 0; i < pages.Length; i++)
             {
                 var r = NavItem(i);
-                if (i == page) { Theme.Fill(g, r, Theme.Card, S(6)); if (Theme.Hairline != Color.Empty) Theme.Stroke(g, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), Theme.Hairline, S(6), Math.Max(1, s)); }
-                else if (i == hoverNav) Theme.Fill(g, r, Theme.NavHover, S(6));
-                if (i == page) Theme.Fill(g, new Rectangle(r.X, r.Y + S(9), S(3), r.Height - S(18)), Theme.Accent, S(1.5f));
-                Color nc = i == page ? Theme.Text : Theme.Sub;
-                TextRenderer.DrawText(g, navGlyphs[i], fNavIcon, new Rectangle(r.X + S(14), r.Y, S(20), r.Height), nc, Ux.C);
-                TextRenderer.DrawText(g, pages[i], fNav, new Rectangle(r.X + S(44), r.Y, r.Width - S(44), r.Height), nc, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                if (i == 1) DrawBadge(g, r, ReadyCount());
+                float ht = navHoverAnims[i].Update(i == hoverNav && i != page ? 1f : 0f, 120f, this);
+                if (ht > 0.02f)
+                    Surface.FillRound(g, r, Color.FromArgb((int)(255 * ht), Theme.NavHover), S(7));
             }
-            DrawSide(g);
-            TextRenderer.DrawText(g, "Version " + Application.ProductVersion, fSmall, new Rectangle(S(18), side.VersionY, NavW - S(20), S(20)), Theme.Dim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+            // Spring-gliding active nav pill + 3px left accent bar
+            var selTarget = NavItem(page);
+            float selY = navSelY.Update(selTarget.Y, this);
+            var selRect = new RectangleF(selTarget.X, selY, selTarget.Width, selTarget.Height);
+            Surface.DrawCard(g, selRect, S(7), s, 0f, false, Theme.Card, Theme.Hairline != Color.Empty ? Theme.Hairline : Color.FromArgb(24, 255, 255, 255));
+
+            float barStretch = Math.Min(S(5f), Math.Abs(navSelY.Velocity) * 0.006f);
+            float barH = selRect.Height - S(18) + barStretch;
+            Surface.FillRound(g, new RectangleF(selRect.X + S(1.5f), selRect.Y + (selRect.Height - barH) / 2f, S(3), barH), Theme.Accent, S(1.5f));
+
+            // Nav glyphs, labels, and Updates badge
+            for (int i = 0; i < pages.Length; i++)
+            {
+                var r = NavItem(i);
+                bool sel = i == page;
+                float iconCollapsedX = r.X + (r.Width - S(22)) / 2f;
+                float iconExpandedX = r.X + S(11);
+                int iconX = (int)Math.Round(iconCollapsedX + (iconExpandedX - iconCollapsedX) * ef);
+                Color iconCol = sel ? (sidebarCollapsed ? Theme.AccentText : Theme.Text) : (i == hoverNav ? Theme.Text : Theme.Sub);
+                TextRenderer.DrawText(g, navGlyphs[i], fNavIcon, new Rectangle(iconX, r.Y, S(22), r.Height), iconCol, Ux.C);
+
+                if (ef > 0.08f)
+                {
+                    var stSave = g.Save();
+                    g.SetClip(labelClip);
+                    TextRenderer.DrawText(g, pages[i], sel ? fNavSemi : fNav, new Rectangle(r.X + S(39), r.Y, ExpandedNavW - S(56), r.Height), sel ? Theme.Text : (i == hoverNav ? Theme.Text : Theme.Sub), clipFlags);
+                    g.Restore(stSave);
+                }
+
+                if (i == 1) DrawBadge(g, r, ReadyCount(), ef);
+            }
+
+            DrawSide(g, ef);
+
+            if (ef > 0.4f)
+            {
+                var stSave = g.Save();
+                g.SetClip(labelClip);
+                TextRenderer.DrawText(g, "Version " + Application.ProductVersion, fSmall, new Rectangle(S(14), side.VersionY, ExpandedNavW - S(20), S(20)), Theme.Dim, clipFlags);
+                g.Restore(stSave);
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && LogoRect().Contains(e.Location))
+            {
+                downLogo = true;
+                Invalidate(LogoRect());
+            }
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            bool hl = LogoRect().Contains(e.Location);
             int h = -1;
-            for (int i = 0; i < pages.Length; i++) if (NavItem(i).Contains(e.Location)) h = i;
-            if (h != hoverNav) { hoverNav = h; Cursor = h >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            if (!hl)
+                for (int i = 0; i < pages.Length; i++) if (NavItem(i).Contains(e.Location)) { h = i; break; }
+            if (hl != hoverLogo || h != hoverNav)
+            {
+                hoverLogo = hl;
+                hoverNav = h;
+                Cursor = (hl || h >= 0) ? Cursors.Hand : Cursors.Default;
+                UpdateNavTooltip();
+                Invalidate(new Rectangle(0, 0, NavW + S(2), ClientSize.Height));
+            }
         }
 
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hoverNav != -1) { hoverNav = -1; Invalidate(); } }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hoverLogo || downLogo || hoverNav != -1)
+            {
+                hoverLogo = downLogo = false;
+                hoverNav = -1;
+                Cursor = Cursors.Default;
+                UpdateNavTooltip();
+                Invalidate(new Rectangle(0, 0, NavW + S(2), ClientSize.Height));
+            }
+        }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            for (int i = 0; i < pages.Length; i++) if (NavItem(i).Contains(e.Location)) ShowPage(i);
+            bool wasDownLogo = downLogo;
+            downLogo = false;
+            if (e.Button != MouseButtons.Left) return;
+            if (wasDownLogo && LogoRect().Contains(e.Location))
+            {
+                ToggleSidebar();
+                return;
+            }
+            for (int i = 0; i < pages.Length; i++) if (NavItem(i).Contains(e.Location)) { ShowPage(i); return; }
         }
 
         static void RefreshAll(Control c) { c.Invalidate(); foreach (Control k in c.Controls) RefreshAll(k); }
@@ -2188,11 +2520,13 @@ namespace Minibar
                 Theme.SetMode(m);
                 if (themePick != null) themePick.Index = (int)m;
                 if (before != Theme.P) Recolour(this, before, accentBefore);
-                foreach (var b in new Control[] { undoBtn, pauseBtn, updateAllBtn }) if (b != null) b.BackColor = Theme.Nav;   // side menu buttons sit on the nav
+                foreach (var b in new Control[] { undoBtn, pauseBtn, updateAllBtn }) if (b != null) b.BackColor = Theme.Nav;
                 if (IsHandleCreated) Theme.ApplyTitleBar(Handle);
+                flyout?.ApplyLook();
                 Ux.Retheme();
                 sideSig = null;
                 whatsNew?.ApplyLook();
+                LayoutPages(onlyActive: false);
                 RefreshAll(this);
                 Update();
                 if (whatsNew != null && whatsNew.Visible)
@@ -2211,25 +2545,23 @@ namespace Minibar
             foreach (Control k in c.Controls) Recolour(k, from, accentBefore);
         }
 
-        // for the offscreen layout check
-        public void ShowPageForTest(int i) => ShowPage(i);
+        // ------------------------------------------------------------ test hooks
+        public void ShowPageForTest(int i) => ShowPage(i, animate: false);
         public List<AppInfo> AppsForTest => apps;
         void SyncStartMenu()
         {
-            if (Settings.Sandbox != null) return;   // tests and trial runs leave the real Start menu alone
+            if (Settings.Sandbox != null) return;
             string self = null;
             try { self = Application.ExecutablePath; } catch { }
-            if (self != null && Path.GetFileName(self).IndexOf(".old", StringComparison.OrdinalIgnoreCase) >= 0) self = null;   // mid self-update
-            if (InZip) self = null;   // a copy inside a zip's temp folder won't be there tomorrow
+            if (self != null && Path.GetFileName(self).IndexOf(".old", StringComparison.OrdinalIgnoreCase) >= 0) self = null;
+            if (InZip) self = null;
             StartMenu.Sync(apps, self, st.StartMenu);
         }
 
         public AppList ListForTest => list;
         public DisplayList DisplaysForTest => dlist;
         public MemoryList MemoryForTest => mlist;
-        // made-up memory for the renders: the real readings stop
         public void SetMemoryForTest(MemSnapshot snap) { testNoMemory = true; MemoryTimer(); mlist.SetSnapshot(snap); }
-        // made-up displays for the renders: results from the real scan are ignored from now on
         public void SetDisplaysForTest(List<DisplayInfo> list) { dispGen = -1; dispStale = false; dispState.ReplaceForTest(list); dlist.SetDisplays(dispState.Snapshot()); flyout?.SyncScanned(); nightCard?.SetDisplays(dlist.Displays); RelayoutDisplays(); DisplaysSub(); }
         public NightScheduleCard NightCardForTest => nightCard;
         public FlatBtn DispDimBtnForTest => dispDimBtn;
@@ -2241,7 +2573,6 @@ namespace Minibar
         public void TriggerExternalWmiForTest(string inst, int pct) => OnExternalWmiBrightness(inst, pct);
         public InternalBrightnessPoller PollerForTest => ipoll;
         public void CommitBrightnessForTest(DisplayInfo d, int pct) => OnUserBrightnessCommit(d, pct);
-        // swap in a poller with a fake panel read, wired the same way as the real one
         public InternalBrightnessPoller UseFakePollerForTest(Func<Tuple<string, int>> read)
         {
             ipoll?.Dispose();
@@ -2258,5 +2589,7 @@ namespace Minibar
         public void UpdateAppsHeaderForTest() => UpdateAppsHeader();
         public WhatsNewOverlay WhatsNewForTest => whatsNew;
         public void OpenWhatsNewForTest(AppInfo a) => OnUpdateAct(a, "notes");
+        public void ToggleSidebarForTest() { ToggleSidebar(); Motion.FlushAll(); LayoutPages(onlyActive: false); RefreshSide(true); }
+        public bool IsSidebarCollapsedForTest => sidebarCollapsed;
     }
 }

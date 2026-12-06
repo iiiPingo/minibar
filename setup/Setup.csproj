@@ -32,6 +32,8 @@
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Compile Include="*.cs" />
+    <Compile Include="..\src\Motion.cs" />
+    <Compile Include="..\src\Surface.cs" />
     <Compile Include="..\src\Theme.cs" />
     <Compile Include="..\src\Controls.cs" />
     <!-- Lexend (SIL Open Font License 1.1, see src/fonts/OFL.txt) -->

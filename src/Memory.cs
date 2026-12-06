@@ -142,6 +142,23 @@ namespace Minibar
 
         public static int Percent(long used, long total) => total <= 0 ? 0 : (int)Math.Max(0, Math.Min(100, Math.Round(used * 100.0 / total)));
 
+        // Smooth visual proportion (0..1) for a process row bar, anchored to max(topRowBytes, totalRam / 10)
+        public static float BarProportion(long appBytes, long maxRowBytes, long totalRamBytes)
+        {
+            if (appBytes <= 0 || maxRowBytes <= 0) return 0f;
+            long baseline = Math.Max(maxRowBytes, totalRamBytes > 0 ? totalRamBytes / 10 : 512L * 1024 * 1024);
+            double f = (double)appBytes / Math.Max(1L, baseline);
+            return f < 0 ? 0f : (f > 1.0 ? 1f : (float)f);
+        }
+
+        // Heavy memory consumer (>= 2 GB or >= 1/6th of system RAM): softly tinted with Theme.Red
+        public static bool IsHeavy(long appBytes, long totalRamBytes)
+        {
+            if (appBytes <= 0) return false;
+            const long TwoGb = 2L * 1024 * 1024 * 1024;
+            return appBytes >= TwoGb || (totalRamBytes > 0 && appBytes >= totalRamBytes / 6);
+        }
+
         public static string Usage(long used, long total) => Size(used) + " of " + Size(total);
 
         public const long LittleFreed = 100L * 1024 * 1024;   // under 100 MB counts as "little"
