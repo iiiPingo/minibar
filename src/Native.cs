@@ -10,6 +10,10 @@ namespace Minibar
     {
         public static readonly int WM_SHOWMINIBAR = SafeRegister("Minibar.Show.v1");
         public static readonly int WM_EXITMINIBAR = SafeRegister("Minibar.Exit.v1");   // Minibar.exe --exit
+        // "Apply to all apps" wrote new theme/accent values into the apps' settings files: open apps re-read them
+        // (theme and accent only) and retheme live. Posted to every top-level window, wParam and lParam 0.
+        public static readonly int WM_THEMESYNC = SafeRegister("Minibar.Theme.v1");
+        public static void BroadcastThemeSync() { try { if (WM_THEMESYNC != 0) PostMessage(new IntPtr(0xFFFF), WM_THEMESYNC, IntPtr.Zero, IntPtr.Zero); } catch { } }
         static int SafeRegister(string n) { try { return RegisterWindowMessage(n); } catch { return 0; } }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int RegisterWindowMessage(string s);

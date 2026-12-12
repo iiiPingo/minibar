@@ -12,13 +12,98 @@ namespace Minibar
     // ---------------------------------------------------------------- Apply theme & accent across family apps
     static class ThemeSync
     {
+        // Where each app keeps its theme and accent (shared contract: .task-notes/shared-theme-contract.md):
+        //   Echoa, Pour, Refill, Blend   <DataDir>\settings.ini            theme=dark|oled|light, accent=#RRGGBB
+        //   Pulp                         <Pulp Data>\Config\pulp-settings.ini (folder from %APPDATA%\Pulp\location.ini), same keys
+        //   Juice                        <DataDir>\settings.ini, section [Juice]: Theme=, Accent=
+        //   Fizz                         <DataDir>\settings.json  "Theme": "Dark"|"OLED"|"Light", "AppAccent": "#RRGGBB"
         static readonly HashSet<string> IniThemeApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Echoa", "Pour", "Refill", "Pulp", "Blend" };
-        static readonly HashSet<string> IniAccentApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Echoa", "Pour", "Refill", "Blend" };
+        static readonly HashSet<string> IniAccentApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Echoa", "Pour", "Refill", "Pulp", "Blend" };
 
         public static bool SupportsTheme(string appName) =>
-            IniThemeApps.Contains(appName) || string.Equals(appName, "Fizz", StringComparison.OrdinalIgnoreCase);
+            IniThemeApps.Contains(appName) || string.Equals(appName, "Fizz", StringComparison.OrdinalIgnoreCase) || string.Equals(appName, "Juice", StringComparison.OrdinalIgnoreCase);
 
-        public static bool SupportsAccent(string appName) => IniAccentApps.Contains(appName);
+        public static bool SupportsAccent(string appName) =>
+            IniAccentApps.Contains(appName) || string.Equals(appName, "Fizz", StringComparison.OrdinalIgnoreCase) || string.Equals(appName, "Juice", StringComparison.OrdinalIgnoreCase);
+
+        // Pulp keeps its settings inside its "Pulp Data" folder, which can be moved: %APPDATA%\Pulp\location.ini
+        // says where (folder= empty means "Pulp Data" next to it). Older Pulp kept settings.ini in %APPDATA%\Pulp.
+        public static string PulpSettingsPath(string pulpAppDir)
+        {
+            if (string.IsNullOrEmpty(pulpAppDir)) return null;
+            string root = Path.Combine(pulpAppDir, "Pulp Data");
+            try
+            {
+                string ptr = Path.Combine(pulpAppDir, "location.ini");
+                if (File.Exists(ptr))
+                    foreach (var line in File.ReadAllLines(ptr, Encoding.UTF8))
+                    {
+                        string t = line.Trim();
+                        if (!t.StartsWith("folder=", StringComparison.OrdinalIgnoreCase)) continue;
+                        string f = t.Substring(7).Trim().Trim('"');
+                        if (f.Length > 0) root = Path.IsPathRooted(f) ? f : Path.Combine(pulpAppDir, f);
+                        break;
+                    }
+            }
+            catch { }
+            string modern = Path.Combine(root, "Config", "pulp-settings.ini");
+            if (File.Exists(modern)) return modern;
+            string legacy = Path.Combine(pulpAppDir, "settings.ini");
+            return File.Exists(legacy) ? legacy : null;
+        }
+
+        // Juice reads its settings with GetPrivateProfileString from section [Juice]: keys go inside that section.
+        public static bool UpdateIniSection(string path, string section, IList<KeyValuePair<string, string>> keys)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            try
+            {
+                string raw = File.ReadAllText(path, Encoding.UTF8);
+                string eol = raw.Contains("\r\n") ? "\r\n" : "\n";
+                var lines = raw.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None).ToList();
+                if (lines.Count > 0 && lines[lines.Count - 1].Length == 0) lines.RemoveAt(lines.Count - 1);
+                int start = -1, end = lines.Count;   // the section's header line, and the line after its last line
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string t = lines[i].Trim();
+                    if (!t.StartsWith("[")) continue;
+                    if (start >= 0) { end = i; break; }
+                    if (t.Equals("[" + section + "]", StringComparison.OrdinalIgnoreCase)) start = i;
+                }
+                if (start < 0)
+                {
+                    if (lines.Count > 0 && lines[lines.Count - 1].Trim().Length > 0) lines.Add("");
+                    lines.Add("[" + section + "]");
+                    start = lines.Count - 1; end = lines.Count;
+                }
+                foreach (var kv in keys)
+                {
+                    bool found = false;
+                    for (int i = start + 1; i < end; i++)
+                    {
+                        string t = lines[i].Trim();
+                        if (t.Length == 0 || t[0] == ';' || t[0] == '#') continue;
+                        int eq = t.IndexOf('=');
+                        if (eq > 0 && t.Substring(0, eq).Trim().Equals(kv.Key, StringComparison.OrdinalIgnoreCase)) { lines[i] = kv.Key + "=" + kv.Value; found = true; }
+                    }
+                    if (!found)
+                    {
+                        int at = end;   // after the section's last non-blank line
+                        while (at > start + 1 && lines[at - 1].Trim().Length == 0) at--;
+                        lines.Insert(at, kv.Key + "=" + kv.Value);
+                        end++;
+                    }
+                }
+                WriteAtomic(path, string.Join(eol, lines) + eol);
+                return true;
+            }
+            catch (Exception ex) { Log.Crash(ex); return false; }
+        }
+
+        // Fizz writes "OLED", "Dark", "Light" (it reads any case).
+        public static string FizzModeName(string modeName) =>
+            string.Equals(modeName, "oled", StringComparison.OrdinalIgnoreCase) ? "OLED" :
+            string.Equals(modeName, "light", StringComparison.OrdinalIgnoreCase) ? "Light" : "Dark";
 
         // Updates only `theme=` and (when writeAccent is true) `accent=` inside an existing settings.ini,
         // preserving all unrelated keys, comments, blank lines, and line endings.
@@ -63,31 +148,32 @@ namespace Minibar
             catch (Exception ex) { Log.Crash(ex); return false; }
         }
 
-        // Safely updates Fizz's "Theme" JSON field without altering any other settings in settings.json.
-        public static bool UpdateFizzJson(string path, string themeMode)
+        // Safely updates Fizz's "Theme" (and "AppAccent") JSON fields without altering any other settings in settings.json.
+        public static bool UpdateFizzJson(string path, string themeMode, string accentHex = null)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
             try
             {
                 string raw = File.ReadAllText(path, Encoding.UTF8);
-                var rx = new Regex("(\"Theme\"\\s*:\\s*\")([^\"]*)(\")");
-                string updated;
-                if (rx.IsMatch(raw))
-                {
-                    updated = rx.Replace(raw, m => m.Groups[1].Value + themeMode + m.Groups[3].Value, 1);
-                }
-                else
-                {
-                    int close = raw.LastIndexOf('}');
-                    if (close <= 0) return false;
-                    string before = raw.Substring(0, close).TrimEnd();
-                    string sep = before.EndsWith("{") ? "" : ",";
-                    updated = before + sep + "\r\n  \"Theme\": \"" + themeMode + "\"\r\n}";
-                }
+                string updated = SetJsonString(raw, "Theme", FizzModeName(themeMode));
+                if (updated != null && !string.IsNullOrEmpty(accentHex)) updated = SetJsonString(updated, "AppAccent", accentHex);
+                if (updated == null) return false;
                 WriteAtomic(path, updated);
                 return true;
             }
             catch (Exception ex) { Log.Crash(ex); return false; }
+        }
+
+        // only top-level-looking string fields; the value is a plain word or #RRGGBB, so no escaping is needed
+        static string SetJsonString(string raw, string key, string value)
+        {
+            var rx = new Regex("(\"" + Regex.Escape(key) + "\"\\s*:\\s*\")([^\"]*)(\")");
+            if (rx.IsMatch(raw)) return rx.Replace(raw, m => m.Groups[1].Value + value + m.Groups[3].Value, 1);
+            int close = raw.LastIndexOf('}');
+            if (close <= 0) return null;
+            string before = raw.Substring(0, close).TrimEnd();
+            string sep = before.EndsWith("{") ? "" : ",";
+            return before + sep + "\r\n  \"" + key + "\": \"" + value + "\"\r\n}";
         }
 
         static void WriteAtomic(string path, string content)
@@ -98,7 +184,7 @@ namespace Minibar
             else File.Move(tmp, path);
         }
 
-        public static int ApplyToApps(IEnumerable<AppInfo> apps, ThemeMode mode, Color accent, Func<AppInfo, string> dataDirOverride = null)
+        public static int ApplyToApps(IEnumerable<AppInfo> apps, ThemeMode mode, Color accent, Func<AppInfo, string> dataDirOverride = null, bool broadcast = true)
         {
             if (apps == null) return 0;
             string modeName = Theme.ModeName(mode);
@@ -110,18 +196,23 @@ namespace Minibar
                 string dir = dataDirOverride != null ? dataDirOverride(a) : a.DataDir;
                 if (string.IsNullOrEmpty(dir)) continue;
 
-                string ini = Path.Combine(dir, "settings.ini");
-                if (File.Exists(ini))
-                {
-                    if (UpdateIni(ini, modeName, accentHex, SupportsAccent(a.Def.Name))) updated++;
-                    continue;
-                }
-                if (string.Equals(a.Def.Name, "Fizz", StringComparison.OrdinalIgnoreCase))
+                string name = a.Def.Name;
+                if (string.Equals(name, "Fizz", StringComparison.OrdinalIgnoreCase))
                 {
                     string json = Path.Combine(dir, "settings.json");
-                    if (File.Exists(json) && UpdateFizzJson(json, modeName)) updated++;
+                    if (File.Exists(json) && UpdateFizzJson(json, modeName, accentHex)) updated++;
+                    continue;
                 }
+                if (string.Equals(name, "Juice", StringComparison.OrdinalIgnoreCase))
+                {
+                    string jini = Path.Combine(dir, "settings.ini");
+                    if (UpdateIniSection(jini, "Juice", new[] { new KeyValuePair<string, string>("Theme", modeName), new KeyValuePair<string, string>("Accent", accentHex) })) updated++;
+                    continue;
+                }
+                string ini = string.Equals(name, "Pulp", StringComparison.OrdinalIgnoreCase) ? PulpSettingsPath(dir) : Path.Combine(dir, "settings.ini");
+                if (ini != null && File.Exists(ini) && UpdateIni(ini, modeName, accentHex, SupportsAccent(name))) updated++;
             }
+            if (updated > 0 && broadcast) Native.BroadcastThemeSync();
             return updated;
         }
     }

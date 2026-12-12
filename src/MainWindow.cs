@@ -1387,7 +1387,7 @@ namespace Minibar
                 if (applyThemeNote == null) return;
                 applyThemeNote.ForeColor = n > 0 ? Theme.AccentText : Theme.Sub;
                 applyThemeNote.Text = n > 0
-                    ? "Updated " + n + (n == 1 ? " app" : " apps") + " (restart open apps if needed)"
+                    ? "Updated " + n + (n == 1 ? " app" : " apps") + ""
                     : quiet ? "" : "No installed app settings found yet";
             }
             catch (Exception ex) { Log.Crash(ex); }
