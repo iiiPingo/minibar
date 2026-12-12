@@ -1,6 +1,10 @@
-MINIBAR 3.0.1
+MINIBAR 3.0.2
 Home for your drink apps: Blend (beta), Echoa, Fizz, Juice, Pour, Pulp and Refill
 in one window.
+
+NEW IN 3.0.2: Apply theme to all apps reaches every app
+- Apply theme to all apps now writes the settings file Pulp really reads, Juice's own Theme and Accent, and Fizz's own theme names.
+- After writing, Minibar tells apps that are already open, so they change theme right away.
 
 NEW IN 3.0.1: Smoother UI, collapsible sidebar and warm stone Light theme
 - Smoother animations across the window, cards and tray brightness popup, with

@@ -40,7 +40,7 @@ static class Test
         string settingsBefore = File.ReadAllText(Path.Combine(Inst.DataDir, "settings.ini"));
 
         byte[] exe = Res("payload/Minibar.exe");
-        Ok(Inst.PayloadVersion == "3.0.1", "payload version 3.0.1 (" + Inst.PayloadVersion + ")");
+        Ok(Inst.PayloadVersion == "3.0.2", "payload version 3.0.2 (" + Inst.PayloadVersion + ")");
         Ok(Inst.InstalledVersion == null, "nothing installed at first");
 
         // 1. fresh install
@@ -49,12 +49,12 @@ static class Test
         Ok(File.Exists(Path.Combine(Inst.Dir, "Minibar.exe.config")) && File.Exists(Path.Combine(Inst.Dir, "README.txt")), "fresh: config + README");
         Ok(SameBytes(Inst.Uninstaller, File.ReadAllBytes(fakeSetup)), "fresh: uninstaller is a copy of the setup");
         Ok(!Directory.GetFiles(Inst.Dir).Any(f => f.EndsWith(".setup-new") || f.Contains(".old")), "fresh: no temp/old files left");
-        Ok(Inst.InstalledVersion == "3.0.1", "fresh: installed version reads 3.0.1 (" + Inst.InstalledVersion + ")");
+        Ok(Inst.InstalledVersion == "3.0.2", "fresh: installed version reads 3.0.2 (" + Inst.InstalledVersion + ")");
         using (var k = Registry.CurrentUser.OpenSubKey(Inst.RegKey))
         {
             Ok(k != null, "registry: uninstall key exists");
             Ok(k?.GetValue("DisplayName") as string == "Minibar", "registry: DisplayName");
-            Ok(k?.GetValue("DisplayVersion") as string == "3.0.1", "registry: DisplayVersion");
+            Ok(k?.GetValue("DisplayVersion") as string == "3.0.2", "registry: DisplayVersion");
             Ok(k?.GetValue("InstallLocation") as string == Inst.Dir, "registry: InstallLocation");
             Ok((k?.GetValue("UninstallString") as string ?? "").Contains("Uninstall Minibar.exe"), "registry: UninstallString");
             Ok(k?.GetValue("DisplayIcon") as string == Inst.Exe + ",0", "registry: DisplayIcon");
