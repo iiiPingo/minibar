@@ -2,6 +2,9 @@ MINIBAR 3.0.2
 Home for your drink apps: Blend (beta), Echoa, Fizz, Juice, Pour, Pulp and Refill
 in one window.
 
+NEW IN 3.0.4: App logos always show
+- Logos on the Updates page no longer go missing depending on which tab you opened first.
+
 NEW IN 3.0.3: Updates no longer show for apps that already updated themselves
 - Minibar now reads each app's version from its exe on every check, so an app that updated itself (like Blend) no longer shows an old Update button.
 - The version refreshes when an app exits or its exe changes, so the badge clears without restarting Minibar.

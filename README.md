@@ -3,6 +3,10 @@
 <p align="center">One window to install, update and run every drink app.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
+## What's new in 3.0.4
+
+- Logos on the Updates page no longer go missing depending on which tab you opened first.
+
 ## What's new in 3.0.3
 
 - Minibar reads each app's version from its exe on every check, so an app that updated itself (like Blend) no longer shows an old Update button.
