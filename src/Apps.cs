@@ -378,6 +378,26 @@ namespace Minibar
             if (a.Def.Name == "Fizz") CheckFizz(a);
         }
 
+        // The card icon, made on demand by whichever page draws first (Apps or Updates), so it never depends on which tab
+        // was opened before. Rebuilt when the exe or size changes; always falls back to the built-in logo.
+        public static void EnsureIcon(AppInfo a, int size)
+        {
+            string key = a.Exe ?? "builtin";
+            if (a.Icon != null && a.IconFor == size && a.IconPath == key) return;
+            a.Icon?.Dispose();
+            a.Icon = null;
+            try { a.Icon = (a.Found ? Native.ExeIcon(a.Exe, size) : null) ?? Native.BuiltInIcon(a.Def.Name, size); } catch { }
+            a.IconFor = size;
+            a.IconPath = key;
+        }
+
+        // for the smaller icon slots (Updates page, 36 px): same cached 44 px-style bitmap, scaled when drawn
+        public static bool EnsureCardIcon(AppInfo a, int slotWidth)
+        {
+            EnsureIcon(a, (int)Math.Round(slotWidth * 44.0 / 36.0));
+            return a.Icon != null;
+        }
+
         public static string StampOf(string path)
         {
             try { var fi = new FileInfo(path); return fi.Exists ? fi.Length + "|" + fi.LastWriteTimeUtc.Ticks : null; }

@@ -134,6 +134,15 @@ static class Test
             Apps.ReadVersion(sa, true);
             Ok(sa.Version != verBefore, "a forced re-read replaces a stale version");
         }
+        // --- icons exist whichever page paints first (Updates tab before Apps tab used to leave a bare letter)
+        {
+            var ia = new AppInfo(pulpDef);
+            Ok(Apps.EnsureCardIcon(ia, 36) && ia.Icon != null, "Updates page makes the icon itself, with no Apps page paint first");
+            var first = ia.Icon; Apps.EnsureCardIcon(ia, 36);
+            Ok(ReferenceEquals(first, ia.Icon), "a ready icon is reused, not rebuilt");
+            ia.Icon.Dispose(); ia.Icon = null;
+            Ok(Apps.EnsureCardIcon(ia, 36), "an icon dropped after an update comes back on the next paint");
+        }
         // --- version normalising: v prefix, trailing .0, BETA and other suffixes all compare equal
         {
             bool Same(string a1, string b1) { var x = Updater.ParseVersion(a1); var y = Updater.ParseVersion(b1); return x != null && x.CompareTo(y) == 0; }

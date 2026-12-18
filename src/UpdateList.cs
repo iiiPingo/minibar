@@ -105,7 +105,7 @@ namespace Minibar
             int top = r.Y - (int)Math.Round(liftY);
             var ir = new Rectangle(r.X + S(18), top + S(24), S(36), S(36));
             if (a.Def.Self) Theme.DrawLogo(g, ir);
-            else if (a.Icon != null) Theme.DrawIcon(g, a.Icon, ir, a.Found ? 1f : 0.6f);
+            else if (Apps.EnsureCardIcon(a, ir.Width)) Theme.DrawIcon(g, a.Icon, ir, a.Found ? 1f : 0.6f);
             else { Surface.FillRound(g, ir, Theme.Field, S(9)); TextRenderer.DrawText(g, a.Def.Name.Substring(0, 1), fLetter, ir, Theme.Sub, Ux.C); }
 
             int x = ir.Right + S(16);
@@ -469,7 +469,7 @@ namespace Minibar
             int pad = S(22);
             var ir = new Rectangle(c.X + pad, c.Y + S(20), S(36), S(36));
             if (app?.Def?.Self == true) Theme.DrawLogo(g, ir);
-            else if (app?.Icon != null) Theme.DrawIcon(g, app.Icon, ir, 1f);
+            else if (app != null && Apps.EnsureCardIcon(app, ir.Width)) Theme.DrawIcon(g, app.Icon, ir, 1f);
             else if (app?.Def != null) { Surface.FillRound(g, ir, Theme.Field, S(9)); TextRenderer.DrawText(g, app.Def.Name.Substring(0, 1), Theme.UiTitle(13f), ir, Theme.Sub, Ux.C); }
 
             int tx = ir.Right + S(14), maxW = Math.Max(S(60), c.Right - pad - S(36) - tx);

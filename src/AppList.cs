@@ -155,14 +155,7 @@ namespace Minibar
             var ir = new Rectangle(x0, top + S(18), S(44), S(44));
             for (int i = 3; i >= 1; i--)
                 Surface.FillRound(g, new RectangleF(ir.X - i * 0.5f, ir.Y + S(2) + i * 0.6f, ir.Width + i, ir.Height + i * 0.4f), Theme.Shadow, S(11) + i);
-            string iconKey = a.Exe ?? "builtin";
-            if (a.Icon == null || a.IconFor != ir.Width || a.IconPath != iconKey)
-            {
-                a.Icon?.Dispose();
-                a.Icon = (a.Found ? Native.ExeIcon(a.Exe, ir.Width) : null) ?? Native.BuiltInIcon(a.Def.Name, ir.Width);
-                a.IconFor = ir.Width;
-                a.IconPath = iconKey;
-            }
+            Apps.EnsureIcon(a, ir.Width);
             if (a.Icon != null) Theme.DrawIcon(g, a.Icon, ir, a.Found ? 1f : 0.6f);
             else
             {
