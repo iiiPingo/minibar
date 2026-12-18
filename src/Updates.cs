@@ -86,7 +86,10 @@ namespace Minibar
         public static Version ParseVersion(string tag)
         {
             if (string.IsNullOrEmpty(tag)) return null;
-            var m = Regex.Match(tag, @"(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?");
+            // "v1.10.0", "1.10", "1.10.0.0", "Blend 1.10.0 BETA", "1.10.0-beta2": all the same number. Prefer the first dotted
+            // number (so "Build 7 v1.2" reads 1.2); suffixes after it are ignored; missing or trailing parts count as 0.
+            var m = Regex.Match(tag, @"(\d+)(?:\.(\d+))(?:\.(\d+))?(?:\.(\d+))?");
+            if (!m.Success) m = Regex.Match(tag, @"(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?");
             if (!m.Success) return null;
             int G(int i) => m.Groups[i].Success ? int.Parse(m.Groups[i].Value, CultureInfo.InvariantCulture) : 0;
             return new Version(G(1), G(2), G(3), G(4));

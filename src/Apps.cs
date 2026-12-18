@@ -82,7 +82,8 @@ namespace Minibar
 
         public string Exe;               // null = not found
         public string Source;            // where the path came from: "located", "running", "startup", "found"
-        public string Version;           // null = unknown
+        public string Version;           // null = unknown; always read from the exe itself, never stored
+        public string ExeStamp;          // size|write time of the exe when Version was read
         public Bitmap Icon;
         public int IconFor;              // pixel size the icon was made for
         public string IconPath;
@@ -373,8 +374,28 @@ namespace Minibar
             bool changed = !SameFile(exe, a.Exe) || (exe == null) != (a.Exe == null);
             a.Exe = exe;
             a.Source = src;
-            if (changed || a.Version == null) a.Version = exe != null ? VersionText(exe) : null;
+            ReadVersion(a, true);
             if (a.Def.Name == "Fizz") CheckFizz(a);
+        }
+
+        public static string StampOf(string path)
+        {
+            try { var fi = new FileInfo(path); return fi.Exists ? fi.Length + "|" + fi.LastWriteTimeUtc.Ticks : null; }
+            catch { return null; }
+        }
+
+        // The installed version is whatever the exe on disk says right now. An app's own updater swaps its exe in
+        // place (same path), so a version remembered from an earlier look goes stale: re-read when the exe's size or
+        // write time changed, or when force is set. Returns true when the shown version changed.
+        public static bool ReadVersion(AppInfo a, bool force)
+        {
+            string stamp = a.Exe != null ? StampOf(a.Exe) : null;
+            if (!force && stamp == a.ExeStamp && (a.Version != null || stamp == null)) return false;
+            string old = a.Version;
+            a.ExeStamp = stamp;
+            a.Version = stamp != null ? VersionText(a.Exe) : null;
+            if (old != a.Version) { a.Icon?.Dispose(); a.Icon = null; }
+            return old != a.Version;
         }
 
         public static string VersionText(string path)
@@ -428,6 +449,7 @@ namespace Minibar
                 }
                 bool wasRunning = a.Running;
                 a.Running = l.Count > 0;
+                if (wasRunning && !a.Running && a.Exe != null) ReadVersion(a, true);   // it just exited (often after updating itself)
                 a.Pids = l.Select(t => t.Item1).ToList();
                 a.MemBytes = l.Sum(t => t.Item2);
                 a.Since = a.Running && started.TryGetValue(a.Def.Name, out var since) ? since : (DateTime?)null;
@@ -436,6 +458,7 @@ namespace Minibar
                 // follow the running copy unless he picked a path himself
                 if (a.Running && path != null && !SameFile(path, a.Exe) && !(a.Source == "located"))
                     Locate(a, s, path);
+                if (a.Exe != null) ReadVersion(a, false);   // the exe changed under us (its own updater)
                 a.OtherCopy = a.Running && path != null && a.Exe != null && !SameFile(path, a.Exe) ? path : null;
                 if (a.Running != wasRunning && a.Def.Name == "Fizz") CheckFizz(a);
                 a.CleanOld();

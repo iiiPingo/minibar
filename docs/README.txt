@@ -2,6 +2,11 @@ MINIBAR 3.0.2
 Home for your drink apps: Blend (beta), Echoa, Fizz, Juice, Pour, Pulp and Refill
 in one window.
 
+NEW IN 3.0.3: Updates no longer show for apps that already updated themselves
+- Minibar now reads each app's version from its exe on every check, so an app that updated itself (like Blend) no longer shows an old Update button.
+- The version refreshes when an app exits or its exe changes, so the badge clears without restarting Minibar.
+- Version names like v1.10.0, 1.10 and 1.10.0 BETA now count as the same number.
+
 NEW IN 3.0.2: Apply theme to all apps reaches every app
 - Apply theme to all apps now writes the settings file Pulp really reads, Juice's own Theme and Accent, and Fizz's own theme names.
 - After writing, Minibar tells apps that are already open, so they change theme right away.

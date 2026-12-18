@@ -1618,7 +1618,7 @@ namespace Minibar
                 {
                     a.Busy = null;
                     a.Updating = false;
-                    a.Version = a.Exe != null ? Apps.VersionText(a.Exe) : null;
+                    Apps.ReadVersion(a, true);
                     a.Icon?.Dispose(); a.Icon = null;
                     if (err != null) Fail(a, err);
                     else
@@ -1673,7 +1673,7 @@ namespace Minibar
                 {
                     a.Busy = null;
                     a.Updating = false;
-                    a.Version = a.Exe != null ? Apps.VersionText(a.Exe) : null;
+                    Apps.ReadVersion(a, true);
                     a.Icon?.Dispose(); a.Icon = null;
                     if (err != null) Fail(a, err);
                     else

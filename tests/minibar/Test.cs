@@ -117,6 +117,36 @@ static class Test
         var ja = new AppInfo(juiceDef); Apps.Locate(ja, js, null);
         Ok(ja.Exe == juice2, "a renamed Juice (2).exe is found (" + ja.Exe + ")");
 
+        // --- an app's own updater swaps its exe in place: Minibar reads the version from the exe every time, never a remembered one
+        {
+            string sd = Path.Combine(home, "SelfUpdated"); Directory.CreateDirectory(sd);
+            string se = Path.Combine(sd, "Pulp.exe"); File.Copy(minibar, se, true);
+            var sa = new AppInfo(pulpDef) { Exe = se };
+            Apps.ReadVersion(sa, true);
+            string verBefore = sa.Version;
+            Ok(verBefore != null && !Apps.ReadVersion(sa, false), "an unchanged exe keeps its version without re-reading");
+            string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
+            File.Copy(notepad, se, true);   // what Blend's updater does: same path, new exe
+            Ok(Apps.ReadVersion(sa, false) && sa.Version != verBefore, "exe replaced in place: next check shows the new version (" + verBefore + " -> " + sa.Version + ")");
+            sa.Rel = new Release { Repo = "pulp", Tag = "v" + sa.Version, AssetUrl = "https://example/x.zip", AssetName = "Pulp-x.zip" };
+            Ok(Updater.State(sa) == UpdState.UpToDate, "no update is offered for the version that is already on disk");
+            sa.Version = verBefore;   // a stale remembered value must not survive a forced re-read (an app exit)
+            Apps.ReadVersion(sa, true);
+            Ok(sa.Version != verBefore, "a forced re-read replaces a stale version");
+        }
+        // --- version normalising: v prefix, trailing .0, BETA and other suffixes all compare equal
+        {
+            bool Same(string a1, string b1) { var x = Updater.ParseVersion(a1); var y = Updater.ParseVersion(b1); return x != null && x.CompareTo(y) == 0; }
+            Ok(Same("v1.10.0", "1.10.0.0"), "v prefix and trailing .0 are ignored");
+            Ok(Same("1.10", "1.10.0.0"), "1.10 is 1.10.0.0");
+            Ok(Same("Blend 1.10.0 BETA", "1.10.0"), "a BETA label is ignored");
+            Ok(Same("v1.10.0-beta2", "1.10.0.0"), "a -beta suffix is ignored");
+            Ok(Same("Build 7 v1.2", "1.2"), "the first dotted number is the version");
+            Ok(Updater.ParseVersion("1.10.0").CompareTo(Updater.ParseVersion("1.9.0")) > 0, "numeric, not text: 1.10 is newer than 1.9");
+            Ok(Updater.ParseVersion("v2").CompareTo(Updater.ParseVersion("1.99.99")) > 0, "a bare major number works");
+            Ok(Updater.ParseVersion("beta") == null && Updater.ParseVersion("") == null, "no number means no version");
+        }
+
         // --- an update of a renamed app replaces that file, and Restore puts it back
         string pd = Path.Combine(home, "PulpApp"); Directory.CreateDirectory(pd);
         string pulp2 = Path.Combine(pd, "Pulp (2).exe"); File.WriteAllBytes(pulp2, FakeExe(2));

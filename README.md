@@ -3,6 +3,12 @@
 <p align="center">One window to install, update and run every drink app.</p>
 <p align="center"><a href="../../releases/latest"><b>Download the latest release</b></a></p>
 
+## What's new in 3.0.3
+
+- Minibar reads each app's version from its exe on every check, so an app that updated itself (like Blend) no longer shows an old Update button.
+- The version refreshes when an app exits or its exe changes.
+- Version names like v1.10.0, 1.10 and 1.10.0 BETA count as the same number.
+
 ## What's new in 3.0.1
 - Smoother animations across the window, cards and tray brightness popup, with a Smooth UI switch in Settings.
 - Click the Minibar logo at the top-left to collapse or expand the sidebar.
