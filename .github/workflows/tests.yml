@@ -1,0 +1,58 @@
+name: tests
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        id: build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force test-logs | Out-Null
+          dotnet build src -c Release 2>&1 | Tee-Object -Append test-logs/build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build setup -c Release 2>&1 | Tee-Object -Append test-logs/build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build tests/sidemenu -c Release 2>&1 | Tee-Object -Append test-logs/build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build tests/minibar -c Release 2>&1 | Tee-Object -Append test-logs/build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build tests/setup -c Release 2>&1 | Tee-Object -Append test-logs/build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Side menu tests
+        id: t_sidemenu
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          & ./tests/sidemenu/bin/Release/net48/SideMenuTests.exe  2>&1 | Tee-Object test-logs/sidemenu.log
+          exit $LASTEXITCODE
+      - name: Minibar tests
+        id: t_minibar
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          & ./tests/minibar/bin/Release/net48/MinibarTests.exe  2>&1 | Tee-Object test-logs/minibar.log
+          exit $LASTEXITCODE
+      - name: Setup tests
+        id: t_setup
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          & ./tests/setup/bin/Release/net48/SetupTests.exe  2>&1 | Tee-Object test-logs/setup.log
+          exit $LASTEXITCODE
+      - name: Upload test logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: test-logs/
+          if-no-files-found: warn
