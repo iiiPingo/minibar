@@ -63,7 +63,7 @@ namespace Minibar
                 if (modes.WindowsUnsupported || WindowsNightLight.IsOn() == null)
                     lines.Add("Windows Night light can't be controlled on this version.");
                 else if (WindowsNightLight.OwnScheduleOn()) { lines.Add("Windows has its own Night light schedule on. Turn one of them off."); button = true; }
-                else { lines.Add("Strength is set in Windows."); button = true; }
+                else { lines.Add("Strength is set in Windows."); lines.Add("Screen not warmer? Pick Custom night light."); button = true; }
             }
             else if (st.NightLight)
             {
