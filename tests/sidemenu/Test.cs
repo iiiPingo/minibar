@@ -40,6 +40,13 @@ static class SideTest
             else
             {
                 Console.WriteLine("Minibar side menu tests in " + home);
+                if (args.Length > 0 && args[0] == "tray")   // just the tray, startup and Keep my apps updated; args[1]: pictures
+                {
+                    V230();
+                    KeepUpdated(args.Length > 1 ? args[1] : null);
+                    Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
+                    return fail == 0 ? 0 : 1;
+                }
                 Logic();
                 V200();
                 Displays();
@@ -54,6 +61,7 @@ static class SideTest
                 TrayTags();
                 TrayRestore();
                 V300();
+                KeepUpdated(null);
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -657,9 +665,9 @@ static class SideTest
 
         // the rules
         Ok(TrayRules.IconShown(true, false) && TrayRules.IconShown(false, true) && !TrayRules.IconShown(false, false), "one icon: always with the slider, otherwise only while minimized to it");
-        Ok(TrayRules.CloseHides(true) && !TrayRules.CloseHides(false), "closing hides to the tray only with the slider on");
-        Ok(TrayRules.StartHidden(new[] { "--tray" }, true) && !TrayRules.StartHidden(new[] { "--tray" }, false) && !TrayRules.StartHidden(new string[0], true) && TrayRules.StartHidden(new[] { "--after-update", "12", "--TRAY" }, true),
-            "--tray starts hidden only with the slider on (also after a self-update)");
+        Ok(TrayRules.CloseHides(true) && !TrayRules.CloseHides(false) && TrayRules.CloseHides(false, true), "closing hides to the tray with the slider or Keep my apps updated on");
+        Ok(TrayRules.StartHidden(new[] { "--tray" }) && !TrayRules.StartHidden(new string[0]) && TrayRules.StartHidden(new[] { "--after-update", "12", "--TRAY" }),
+            "--tray starts hidden, with or without the slider (also after a self-update)");
         Ok(TrayRules.WantsExit(new[] { "--exit" }) && !TrayRules.WantsExit(new[] { "--tray" }) && !TrayRules.WantsExit(null), "--exit");
 
         // start with Windows (a sandbox Run key: MINIBAR_DATA is set)
@@ -671,25 +679,23 @@ static class SideTest
         {
             TrayStartup.Set(false, exe);
             Ok(!TrayStartup.IsOn, "startup: off at first");
-            TrayRules.Apply(st, true, exe);
-            Ok(st.BrightnessTray && Settings.Load().BrightnessTray && TrayStartup.Value() == TrayStartup.Command(exe), "turning the slider on saves it and turns start with Windows on");
+            TrayRules.Apply(st, true);
+            Ok(st.BrightnessTray && Settings.Load().BrightnessTray && !TrayStartup.IsOn, "the slider doesn't switch start with Windows on");
+            TrayStartup.Set(true, exe);
+            TrayRules.Apply(st, false);
+            Ok(!Settings.Load().BrightnessTray && TrayStartup.IsOn, "or off: it's on its own");
+            TrayStartup.Sync(exe);
+            Ok(TrayStartup.Value() == TrayStartup.Command(exe), "at start: it's kept with the slider off");
             TrayStartup.Set(false, exe);
-            Ok(!TrayStartup.IsOn && st.BrightnessTray, "start with Windows can be turned off on its own");
-            TrayStartup.Set(true, exe);
-            TrayRules.Apply(st, false, exe);
-            Ok(!st.BrightnessTray && !Settings.Load().BrightnessTray && !TrayStartup.IsOn, "turning the slider off also removes the startup entry");
-            TrayRules.Apply(st, false, exe);
-            Ok(!TrayStartup.IsOn, "turning it off twice is fine");
-            TrayStartup.Set(true, exe);
-            TrayStartup.Sync(false, exe);
-            Ok(!TrayStartup.IsOn, "at start: an entry left with the slider off is removed");
+            TrayStartup.Sync(exe);
+            Ok(!TrayStartup.IsOn, "and never switched on by itself");
             string gone = Path.Combine(home, "moved", "Minibar.exe");
             TrayStartup.Set(true, gone);
-            TrayStartup.Sync(true, exe);
+            TrayStartup.Sync(exe);
             Ok(TrayStartup.Value() == TrayStartup.Command(exe), "at start: an entry for an exe that's gone follows this exe");
             string other = Path.Combine(home, "Minibar.exe"); File.WriteAllText(other, "");
             TrayStartup.Set(true, other);
-            TrayStartup.Sync(true, exe);
+            TrayStartup.Sync(exe);
             Ok(TrayStartup.Value() == TrayStartup.Command(other), "at start: an entry for another copy that exists is left alone");
         }
         finally
@@ -820,6 +826,61 @@ static class SideTest
             Ok(w3.IsDisposed, "--exit closes one that started hidden");
         }
         finally { if (!w3.IsDisposed) w3.Dispose(); var s5 = Settings.Load(); s5.BrightnessTray = false; s5.Save(); }
+    }
+
+    // ---------------------------------------------------------------- 3.1.0: Keep my apps updated
+    static void KeepUpdated(string shots)
+    {
+        void Shot(MainWindow win, string name)
+        {
+            if (shots == null) return;
+            Directory.CreateDirectory(shots);
+            for (int i = 0; i < 30; i++) { System.Threading.Thread.Sleep(15); Application.DoEvents(); }
+            using (var b = new Bitmap(win.Width, win.Height)) { win.DrawToBitmap(b, new Rectangle(Point.Empty, win.Size)); b.Save(Path.Combine(shots, name + ".png")); }
+        }
+        MainWindow Open(Settings st) { var x = new MainWindow(st) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) }; x.Show(); Application.DoEvents(); return x; }
+
+        var s = Settings.Load(); s.KeepUpdated = false; s.KeepOfferDone = false; s.BrightnessTray = false; s.CheckUpdates = false; s.Save();
+        var w = Open(s);
+        try
+        {
+            w.ShowPageForTest(1); Application.DoEvents();
+            Ok(w.KeepOfferForTest.Visible && !w.BackgroundOnForTest && !w.KeepToggleForTest.On, "off by default: offered once on Updates, nothing runs");
+            Ok(w.UpdatesForTest.Top > w.KeepOfferForTest.Bottom, "the offer doesn't cover the list");
+            Shot(w, "updates-offer");
+            typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(w.KeepOfferForTest.Controls.OfType<FlatBtn>().Last(), new object[] { EventArgs.Empty });
+            Ok(!w.KeepOfferForTest.Visible && Settings.Load().KeepOfferDone && !Settings.Load().KeepUpdated, "Not now: gone, and saved");
+        }
+        finally { w.Dispose(); }
+
+        s = Settings.Load(); s.KeepUpdated = true; s.Save();
+        w = Open(s);
+        try
+        {
+            w.ShowPageForTest(1); Application.DoEvents();
+            Ok(w.BackgroundOnForTest && !w.KeepOfferForTest.Visible, "switch on: background checks run, no offer");
+            w.ShowPageForTest(4); Application.DoEvents();
+            Ok(w.KeepLineForTest.Visible && w.KeepLineForTest.Line.Contains("Start with Windows is off") && !TrayStartup.IsOn,
+                "start with Windows off: offered under the toggle, not switched on");
+            Ok(w.KeepLineForTest.Parent.Controls.Cast<Control>().Where(c => c != w.KeepLineForTest && c.Visible).All(c => !c.Bounds.IntersectsWith(w.KeepLineForTest.Bounds)),
+                "the line overlaps nothing");
+            Shot(w, "settings-line");
+            w.StartWithWindowsForTest(true);
+            Ok(TrayStartup.IsOn && !w.KeepLineForTest.Line.Contains("is off"), "turned on from the line");
+            Shot(w, "settings-on");
+            SendMessage(w.Handle, 0x0112, (IntPtr)0xF060, IntPtr.Zero);
+            Application.DoEvents();
+            Ok(!w.IsDisposed && !w.Visible, "switch on: closing keeps Minibar in the tray");
+            SendMessage(w.Handle, Native.WM_EXITMINIBAR, IntPtr.Zero, IntPtr.Zero);
+            Application.DoEvents();
+            Ok(w.IsDisposed, "Exit still exits");
+        }
+        finally
+        {
+            if (!w.IsDisposed) w.Dispose();
+            try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\Minibar-Sandbox", false); } catch { }
+            var back = Settings.Load(); back.KeepUpdated = false; back.Save();
+        }
     }
 
     // ---------------------------------------------------------------- 2.0.0: Refill's card, .old copies

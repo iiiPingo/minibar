@@ -6,7 +6,7 @@ using System.Linq;
 using System.Threading;
 using Minibar;
 
-static class Test
+static partial class Test
 {
     static int fails, checks;
     static void Ok(bool c, string what) { checks++; if (!c) { fails++; Console.WriteLine("FAIL " + what); } else Console.WriteLine("ok   " + what); }
@@ -306,6 +306,7 @@ static class Test
         MainWindow.LiveBrightnessSources = false;      // never read the real built-in panel
         DisplayService.NoHardwareWritesForTest = true; // never change a real screen
         DisplayService.NoHardwareScansForTest = true;
+        if (args.Length > 0 && args[0] == "auto") return Auto();
         if (args.Length > 1 && args[0] == "e2e") return E2E(args[1]);
         if (args.Length > 1 && args[0] == "render") return Render(args[1]);
 
@@ -394,6 +395,7 @@ static class Test
         // Stage 2: What's new markdown cleaner, ThemeSync INI/JSON updater, DebugInfo sanitization
         Stage2(home);
         PolishTests(home);
+        Auto();   // Keep my apps updated (also alone: "auto")
 
         try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\Minibar-Sandbox", false); } catch { }
         try { Directory.Delete(home, true); } catch { }

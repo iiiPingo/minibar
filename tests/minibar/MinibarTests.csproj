@@ -22,6 +22,7 @@
     <Reference Include="System.Drawing" />
     <Reference Include="System.Management" />
     <Compile Include="Test.cs" />
+    <Compile Include="AutoTests.cs" />
     <Compile Include="..\..\src\*.cs" />
     <!-- Lexend (SIL Open Font License 1.1, see src/fonts/OFL.txt) -->
     <EmbeddedResource Include="..\..\src\fonts\Lexend-Medium.ttf" LogicalName="fonts.Lexend-Medium.ttf" />
