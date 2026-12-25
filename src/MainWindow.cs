@@ -82,7 +82,7 @@ namespace Minibar
         AppList list;
         Label appsSub;
         FlatBtn forget, appsUpdateAllBtn;
-        Label backupNote, applyThemeNote, debugNote;
+        Label backupNote, debugNote;
         Font fLogoText;
         SideLayout side = new SideLayout { DevicesTop = -1, RefillTop = -1, DividerY = -1 };
         List<Device> devices = new List<Device>(), shownDevices = new List<Device>();
@@ -1252,15 +1252,10 @@ namespace Minibar
                 st.Theme = Theme.ModeName(m);
                 st.Save();
                 ApplyTheme(m);
-                if (st.AutoSyncTheme) ApplyThemeToAllApps(quiet: true);
             };
             p.Controls.Add(themePick);
             themePick.BringToFront();
 
-            var applyThemeBtn = new FlatBtn("Apply to all apps", s) { Location = new Point(themePick.Right + S(12), y + S(1)), Size = new Size(S(156), S(34)), Anchor = AnchorStyles.Top | AnchorStyles.Left };
-            applyThemeBtn.Click += (o, e) => ApplyThemeToAllApps(quiet: false);
-            tips.SetToolTip(applyThemeBtn, "Copies this theme and colour to your installed apps");
-            p.Controls.Add(applyThemeBtn);
             y += S(52);
 
             var accL = Lbl(p, "Accent colour", 0, y, S(112), S(36), Theme.Text, fBody);
@@ -1276,15 +1271,12 @@ namespace Minibar
                 st.Save();
                 sideSig = null;
                 RefreshAll(this);
-                if (st.AutoSyncTheme) ApplyThemeToAllApps(quiet: true);
             };
             p.Controls.Add(swatchRow);
             swatchRow.BringToFront();
             y += S(44);
 
-            applyThemeNote = Lbl(p, "", S(112), y, w - S(112), S(18), Theme.Sub, fSmall);
-            applyThemeNote.TextAlign = ContentAlignment.MiddleLeft;
-            y += S(24);
+            y += S(8);
 
             smoothUiToggle = new Toggle("Smooth UI", s)
             {
@@ -1302,12 +1294,6 @@ namespace Minibar
                 st.Save();
             };
             p.Controls.Add(smoothUiToggle);
-            y += S(56);
-
-            var autoSyncT = new Toggle("Auto-sync theme to apps", s) { Location = new Point(0, y), Width = w, Hint = "Updates your other apps automatically whenever you change theme or colour here", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            autoSyncT.On = st.AutoSyncTheme;
-            autoSyncT.Changed += () => { st.AutoSyncTheme = autoSyncT.On; st.Save(); };
-            p.Controls.Add(autoSyncT);
             y += S(56);
 
             var trayT = new Toggle("Minimize to tray", s) { Location = new Point(0, y), Width = w, Hint = "Minimizing hides Minibar to a tray icon. The icon is only there while it's hidden.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
@@ -1407,20 +1393,6 @@ namespace Minibar
                 if (keepOffer != null) LayoutKeepOffer();
             };
             body.SetContentHeight(y);
-        }
-
-        void ApplyThemeToAllApps(bool quiet)
-        {
-            try
-            {
-                int n = ThemeSync.ApplyToApps(apps, Theme.Mode, Theme.Accent);
-                if (applyThemeNote == null) return;
-                applyThemeNote.ForeColor = n > 0 ? Theme.AccentText : Theme.Sub;
-                applyThemeNote.Text = n > 0
-                    ? "Updated " + n + (n == 1 ? " app" : " apps") + ""
-                    : quiet ? "" : "No installed app settings found yet";
-            }
-            catch (Exception ex) { Log.Crash(ex); }
         }
 
         void CopyDebugInfo()

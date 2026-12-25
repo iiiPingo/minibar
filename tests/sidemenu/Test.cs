@@ -350,17 +350,13 @@ static class SideTest
     static void Stage2()
     {
         Console.WriteLine("Stage 2");
-        // Auto-sync theme off by default + settings.ini round-trip
-        var fresh = new Settings();
-        Ok(!fresh.AutoSyncTheme, "AutoSyncTheme off by default");
+        // the removed theme sync key in an old settings.ini is ignored and the rest still loads
         string keep = File.Exists(Settings.FilePath) ? File.ReadAllText(Settings.FilePath) : "";
         try
         {
+            File.WriteAllText(Settings.FilePath, "autosynctheme=1\ntheme=oled\nsmoothui=0\n");
             var st = Settings.Load();
-            st.AutoSyncTheme = true; st.Save();
-            Ok(File.ReadAllText(Settings.FilePath).Contains("autosynctheme=1") && Settings.Load().AutoSyncTheme, "autosynctheme=1 saved and read back");
-            var cp = new Settings(); cp.CopyFrom(st);
-            Ok(cp.AutoSyncTheme, "CopyFrom copies AutoSyncTheme");
+            Ok(st.Theme == "oled" && !st.SmoothUi, "old autosynctheme=1 line: the other settings still load");
         }
         finally { File.WriteAllText(Settings.FilePath, keep); }
 
@@ -1165,7 +1161,6 @@ static class SideTest
         var info = new AppInfo(b) { Startup = true, StartupNote = "x" };
         Apps.ReadStartup(info, Settings.Load(), true);
         Ok(info.Startup == null && info.StartupNote == null, "nothing is read for its startup, not even a scheduled task");
-        Ok(ThemeSync.SupportsTheme("Blend") && ThemeSync.SupportsAccent("Blend"), "theme and accent apply to Blend");
         Ok(MemoryService.DrinkOf("Blend") == "Blend", "the Memory page knows Blend (closes it with --exit)");
 
         var rel = new Release { Repo = "blend" };
@@ -1916,7 +1911,7 @@ static class SideTest
             string[] names = { "apps", "updates", "displays", "memory", "settings" };
             for (int pg = 0; pg < 5; pg++) { w.ShowPageForTest(pg); Shot("9-" + Theme.ModeName(m) + "-" + (pg + 1) + "-" + names[pg], normalH, true); }
         }
-        // Settings at smallest width (Apply to all apps sits cleanly on Theme row)
+        // Settings at smallest width
         w.ShowPageForTest(4);
         Shot("14-settings-smallest", minH, true);
         // the tray flyout, in-app What's new overlay on Updates, and rounded PopupMenu dropdowns in every theme

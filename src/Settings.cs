@@ -61,7 +61,6 @@ namespace Minibar
         public long DarkDone, LightDone;                 // the start / end time already acted on (ticks)
         public bool NightLightOurs;                      // Minibar switched Windows Night light on
         public bool SyncBrightness = false;              // syncbright=1
-        public bool AutoSyncTheme = false;               // autosynctheme=1
         public bool SmoothUi = true;                     // smoothui=1/0 (default on)
         public bool SidebarCollapsed = false;            // navcollapsed=1/0
 
@@ -128,7 +127,6 @@ namespace Minibar
                     else if (k.Equals("lightdone", StringComparison.OrdinalIgnoreCase)) { long.TryParse(v, out s.LightDone); }
                     else if (k.Equals("nightlightours", StringComparison.OrdinalIgnoreCase)) s.NightLightOurs = v == "1";
                     else if (k.Equals("syncbright", StringComparison.OrdinalIgnoreCase)) s.SyncBrightness = v == "1";
-                    else if (k.Equals("autosynctheme", StringComparison.OrdinalIgnoreCase)) s.AutoSyncTheme = v == "1";
                     else if (k.Equals("smoothui", StringComparison.OrdinalIgnoreCase)) s.SmoothUi = v != "0";
                     else if (k.Equals("navcollapsed", StringComparison.OrdinalIgnoreCase)) s.SidebarCollapsed = v == "1";
                 }
@@ -145,7 +143,7 @@ namespace Minibar
             NightLevel = o.NightLevel; NightPerScreen = o.NightPerScreen; NightFullscreen = o.NightFullscreen; SyncBrightness = o.SyncBrightness;
             DarkMode = o.DarkMode; DarkOwn = o.DarkOwn; NightLight = o.NightLight; LightOwn = o.LightOwn; NightLightWindows = o.NightLightWindows; NightWarmth = o.NightWarmth;
             DarkStart = o.DarkStart; DarkEnd = o.DarkEnd; LightStart = o.LightStart; LightEnd = o.LightEnd;
-            AutoSyncTheme = o.AutoSyncTheme; SmoothUi = o.SmoothUi; SidebarCollapsed = o.SidebarCollapsed;
+            SmoothUi = o.SmoothUi; SidebarCollapsed = o.SidebarCollapsed;
             AutoUpdate.Clear(); foreach (var a in o.AutoUpdate) AutoUpdate.Add(a);
             KeepUpdated = o.KeepUpdated; KeepOfferDone = o.KeepOfferDone;
             NoAuto.Clear(); foreach (var a in o.NoAuto) NoAuto.Add(a);
@@ -194,7 +192,6 @@ namespace Minibar
                 if (LightDone != 0) sb.AppendLine("lightdone=" + LightDone);
                 if (NightLightOurs) sb.AppendLine("nightlightours=1");
                 sb.AppendLine("syncbright=" + (SyncBrightness ? "1" : "0"));
-                sb.AppendLine("autosynctheme=" + (AutoSyncTheme ? "1" : "0"));
                 sb.AppendLine("smoothui=" + (SmoothUi ? "1" : "0"));
                 sb.AppendLine("navcollapsed=" + (SidebarCollapsed ? "1" : "0"));
                 if (LastCheck > DateTime.MinValue) sb.AppendLine("lastcheck=" + LastCheck.Ticks);

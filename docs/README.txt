@@ -2,6 +2,9 @@ MINIBAR 3.1.0
 Home for your drink apps: Blend (beta), Echoa, Fizz, Juice, Pour, Pulp and Refill
 in one window.
 
+NEW IN 3.1.1: Apply theme to all apps is gone
+- Removed the button and the Auto-sync switch. Each app keeps the theme it has.
+
 NEW IN 3.1.0: Keep my apps updated
 - A new switch in Settings, off by default. Minibar checks every 6 hours and
   installs updates for your apps and itself.
@@ -111,8 +114,6 @@ NEW IN 2.4.0: Scheduled dimming, quick display controls & hub shortcuts
   updates itself last).
 - What's new preview: release summaries appear right on update cards with a Read
   more toggle. What's new opens as a card inside the Minibar window.
-- Apply theme & colour to all apps (Settings): copy your current theme and accent
-  colour to your installed drink apps in one click, or turn on Auto-sync.
 - Fixes: restoring Minibar from the tray no longer flashes white or black, and
   clicking an open dropdown closes it instead of reopening it.
 - Copy debug info (Settings): copy Minibar, Windows, app versions, display summary

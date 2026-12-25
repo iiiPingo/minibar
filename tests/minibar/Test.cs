@@ -393,7 +393,7 @@ static partial class Test
         using (var f3 = Theme.UiTitle(15f)) Ok(f3.FontFamily.Name == "Lexend" && f3.Bold, "Theme.UiTitle is Lexend Bold");
         Ok(Catalog.All.Where(x => x.Openable).Select(x => x.Name).OrderBy(x => x).SequenceEqual(new[] { "Fizz", "Pulp", "Refill" }), "only Fizz, Pulp and Refill get Start-opens + Open");
 
-        // Stage 2: What's new markdown cleaner, ThemeSync INI/JSON updater, DebugInfo sanitization
+        // Stage 2: What's new markdown cleaner, DebugInfo sanitization
         Stage2(home);
         PolishTests(home);
         Auto();   // Keep my apps updated (also alone: "auto")
@@ -423,70 +423,6 @@ static partial class Test
         Ok(rel.Body != null && rel.Body.Contains("**Dimming**"), "Updater.Parse reads release body");
         var unpacked = Release.Unpack(rel.Pack());
         Ok(unpacked != null && unpacked.Body == rel.Body, "Release Pack/Unpack preserves body across restarts");
-
-        // 2. ThemeSync INI & JSON updater (preserves all unrelated keys in temp files)
-        string syncDir = Path.Combine(home, "themesync");
-        string echoaDir = Path.Combine(syncDir, "Echoa"); Directory.CreateDirectory(echoaDir);
-        string echoaIni = Path.Combine(echoaDir, "settings.ini");
-        File.WriteAllText(echoaIni, "; Echoa settings\r\nvolume=75\r\ntheme=dark\r\naccent=#D99A62\r\nmicmute=1\r\n");
-
-        string pulpDir = Path.Combine(syncDir, "Pulp"); Directory.CreateDirectory(pulpDir);
-        string pulpIni = Path.Combine(pulpDir, "settings.ini");
-        File.WriteAllText(pulpIni, "hotkey=Ctrl+Alt+V\ntheme=dark\nmaxitems=5000\n");
-
-        string fizzDir = Path.Combine(syncDir, "Fizz"); Directory.CreateDirectory(fizzDir);
-        string fizzJson = Path.Combine(fizzDir, "settings.json");
-        File.WriteAllText(fizzJson, "{\r\n  \"Version\": 2,\r\n  \"Mode\": \"Auto\",\r\n  \"Theme\": \"dark\"\r\n}");
-
-        var testApps = new[]
-        {
-            new AppInfo(Catalog.All.First(x => x.Name == "Echoa")),
-            new AppInfo(Catalog.All.First(x => x.Name == "Pulp")),
-            new AppInfo(Catalog.All.First(x => x.Name == "Fizz")),
-            new AppInfo(Catalog.All.First(x => x.Name == "Pour")),   // no settings.ini yet -> skipped safely
-        };
-        int count = ThemeSync.ApplyToApps(testApps, ThemeMode.Light, System.Drawing.Color.FromArgb(76, 168, 255), a => Path.Combine(syncDir, a.Def.Name), broadcast: false);
-        Ok(count == 3, "ThemeSync updates the 3 apps with existing settings and skips missing ones (" + count + ")");
-        string echoaAfter = File.ReadAllText(echoaIni);
-        Ok(echoaAfter.Contains("theme=light") && echoaAfter.Contains("accent=#4CA8FF") && echoaAfter.Contains("volume=75") && echoaAfter.Contains("micmute=1") && echoaAfter.Contains("; Echoa settings"),
-            "ThemeSync updates Echoa theme & accent while keeping all other keys and comments");
-        string pulpAfter = File.ReadAllText(pulpIni);
-        Ok(pulpAfter.Contains("theme=light") && pulpAfter.Contains("accent=#4CA8FF") && pulpAfter.Contains("hotkey=Ctrl+Alt+V") && pulpAfter.Contains("maxitems=5000"),
-            "ThemeSync updates an old Pulp's settings.ini theme and accent without touching other keys");
-        string fizzAfter = File.ReadAllText(fizzJson);
-        Ok(fizzAfter.Contains("\"Theme\": \"Light\"") && fizzAfter.Contains("\"AppAccent\": \"#4CA8FF\"") && fizzAfter.Contains("\"Mode\": \"Auto\""),
-            "ThemeSync updates Fizz settings.json Theme (Fizz's own casing) and AppAccent without touching other fields");
-
-        // Pulp 1.7+: settings live in <Pulp Data>\Config\pulp-settings.ini, wherever location.ini points
-        string pulp2 = Path.Combine(syncDir, "Pulp2"); Directory.CreateDirectory(pulp2);
-        string moved = Path.Combine(syncDir, "Elsewhere", "Pulp Data");
-        Directory.CreateDirectory(Path.Combine(moved, "Config"));
-        File.WriteAllText(Path.Combine(pulp2, "location.ini"), "; where Pulp keeps its data\r\nfolder=" + moved + "\r\n");
-        string pulp2Ini = Path.Combine(moved, "Config", "pulp-settings.ini");
-        File.WriteAllText(pulp2Ini, "theme=dark\r\naccent=\r\nhotkey=Ctrl+Alt+V\r\n");
-        Ok(ThemeSync.PulpSettingsPath(pulp2) == pulp2Ini, "ThemeSync finds Pulp's moved data folder from location.ini");
-        string pulp3 = Path.Combine(syncDir, "Pulp3"); Directory.CreateDirectory(Path.Combine(pulp3, "Pulp Data", "Config"));
-        File.WriteAllText(Path.Combine(pulp3, "location.ini"), "folder=\r\n");
-        File.WriteAllText(Path.Combine(pulp3, "Pulp Data", "Config", "pulp-settings.ini"), "theme=dark\r\n");
-        Ok(ThemeSync.PulpSettingsPath(pulp3) == Path.Combine(pulp3, "Pulp Data", "Config", "pulp-settings.ini"), "ThemeSync: an empty folder= means Pulp Data next to location.ini");
-        int pn = ThemeSync.ApplyToApps(new[] { new AppInfo(Catalog.All.First(x => x.Name == "Pulp")) }, ThemeMode.Oled, System.Drawing.Color.FromArgb(76, 168, 255), a => pulp2, broadcast: false);
-        string p2 = File.ReadAllText(pulp2Ini);
-        Ok(pn == 1 && p2.Contains("theme=oled") && p2.Contains("accent=#4CA8FF") && p2.Contains("hotkey=Ctrl+Alt+V"), "ThemeSync writes the Pulp settings file Pulp really reads");
-
-        // Juice reads [Juice] Theme= with GetPrivateProfileString
-        string juiceDir = Path.Combine(syncDir, "Juice"); Directory.CreateDirectory(juiceDir);
-        string juiceIni = Path.Combine(juiceDir, "settings.ini");
-        File.WriteAllText(juiceIni, "[Juice]\r\nTheme=dark\r\nStartWithWindows=1\r\n\r\n[Names]\r\nabc=Mouse\r\n");
-        int jn = ThemeSync.ApplyToApps(new[] { new AppInfo(Catalog.All.First(x => x.Name == "Juice")) }, ThemeMode.Light, System.Drawing.Color.FromArgb(76, 168, 255), a => juiceDir, broadcast: false);
-        string j = File.ReadAllText(juiceIni);
-        int js = j.IndexOf("[Juice]"), jnames = j.IndexOf("[Names]"), jt = j.IndexOf("Theme=light"), ja = j.IndexOf("Accent=#4CA8FF");
-        Ok(jn == 1 && jt > js && jt < jnames && ja > js && ja < jnames && j.Contains("StartWithWindows=1") && j.Contains("abc=Mouse") && !j.Contains("Theme=dark"),
-            "ThemeSync updates Juice's [Juice] section, keeping other sections");
-        File.WriteAllText(juiceIni, "[Names]\nabc=Mouse\n");
-        ThemeSync.ApplyToApps(new[] { new AppInfo(Catalog.All.First(x => x.Name == "Juice")) }, ThemeMode.Oled, System.Drawing.Color.FromArgb(76, 168, 255), a => juiceDir, broadcast: false);
-        j = File.ReadAllText(juiceIni);
-        Ok(j.Contains("[Juice]\nTheme=oled\nAccent=#4CA8FF") && j.Contains("abc=Mouse"), "ThemeSync adds a [Juice] section when Juice has none yet");
-        Ok(Native.WM_THEMESYNC == 0 || (Native.WM_THEMESYNC != Native.WM_SHOWMINIBAR && Native.WM_THEMESYNC != Native.WM_EXITMINIBAR), "ThemeSync tells open apps with its own message (Minibar.Theme.v1)");
 
         // 3. DebugInfo formatting and username/path sanitization
         string crash = Path.Combine(home, "data", "crash.log");
