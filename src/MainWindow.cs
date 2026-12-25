@@ -186,6 +186,7 @@ namespace Minibar
             UpdateWmiWatcher();
             ShowFailReasons();
             SyncKeep();
+            StartModes();
         }
 
         protected override void SetVisibleCore(bool value)
@@ -233,9 +234,11 @@ namespace Minibar
                 }
                 catch { }
             }
-            if (m.Msg == 0x0218 /* WM_POWERBROADCAST */ && m.WParam.ToInt64() == 0x12 /* PBT_APMRESUMEAUTOMATIC */) wokeAt = DateTime.UtcNow;
+            if (m.Msg == 0x0218 /* WM_POWERBROADCAST */ && m.WParam.ToInt64() == 0x12 /* PBT_APMRESUMEAUTOMATIC */) { wokeAt = DateTime.UtcNow; Ui(RunModes); }
+            if (m.Msg == 0x001E /* WM_TIMECHANGE: clock or time zone */) { TimeZoneInfo.ClearCachedData(); Ui(RunModes); }
+            if (m.Msg == 0x007E /* WM_DISPLAYCHANGE */) Ui(RunModes);
             if (m.Msg == 0x007E /* WM_DISPLAYCHANGE */ || m.Msg == 0x001A /* WM_SETTINGCHANGE */ || m.Msg == 0x02E0 /* WM_DPICHANGED */) DisplaysChanged();
-            if (m.Msg == 0x0112 /* WM_SYSCOMMAND */ && ((long)m.WParam & 0xFFF0) == 0xF060 /* SC_CLOSE */ && TrayRules.CloseHides(st.BrightnessTray, st.KeepUpdated))
+            if (m.Msg == 0x0112 /* WM_SYSCOMMAND */ && ((long)m.WParam & 0xFFF0) == 0xF060 /* SC_CLOSE */ && TrayRules.CloseHides(st.BrightnessTray, StaysInTray))
             {
                 HideToTray();
                 return;
@@ -287,7 +290,7 @@ namespace Minibar
         {
             base.OnKeyDown(e);
             if (e.KeyCode == Keys.Escape && whatsNew != null && whatsNew.Visible) { whatsNew.CloseCard(); e.Handled = true; return; }
-            if (e.KeyCode == Keys.Escape) { if (TrayRules.CloseHides(st.BrightnessTray, st.KeepUpdated)) HideToTray(); else Close(); e.Handled = true; }
+            if (e.KeyCode == Keys.Escape) { if (TrayRules.CloseHides(st.BrightnessTray, StaysInTray)) HideToTray(); else Close(); e.Handled = true; }
             else if (e.KeyCode == Keys.F5) { LookAgain(); e.Handled = true; }
             else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D5) { ShowPage(e.KeyCode - Keys.D1); e.Handled = true; }
         }
@@ -325,6 +328,8 @@ namespace Minibar
             Motion.FlushAll();
             timer?.Stop();
             bgTimer?.Stop(); bgTimer?.Dispose();
+            modeTimer?.Stop(); modeTimer?.Dispose();
+            modes?.Shutdown();
             dispDebounce?.Stop();
             nightTimer?.Stop(); nightTimer?.Dispose();
             dimStepTimer?.Stop(); dimStepTimer?.Dispose();
@@ -674,7 +679,7 @@ namespace Minibar
             };
             p.Controls.Add(syncToggle);
 
-            nightCard = new NightScheduleCard(st, s) { Location = new Point(0, S(132)), Width = p.Width, Visible = st.NightDim, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            nightCard = new NightScheduleCard(st, s) { Location = new Point(0, S(132)), Width = p.Width, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             nightCard.UpdateHeight();
             nightCard.SettingsChanged += () => OnNightSettingsChanged(nightCard.IsDragging);
             nightDragTimer = new Timer { Interval = NightDragMs };
@@ -936,14 +941,12 @@ namespace Minibar
             int y = S(132);
             bool twoPlus = dlist.Displays.Count >= 2;
             syncToggle.Visible = twoPlus;
-            nightCard.Visible = st.NightDim;
-            if (nightCard.Visible)
-            {
-                nightCard.Location = new Point(0, y);
-                nightCard.Width = p.Width;
-                nightCard.UpdateHeight();
-                y += nightCard.Height + S(14);
-            }
+            // always there now (dark mode and night light live in it); taller than the space allows, it scrolls
+            nightCard.Location = new Point(0, y);
+            nightCard.Width = p.Width;
+            nightCard.MaxHeight = Math.Max(S(190), p.Height - y - S(150));
+            nightCard.UpdateHeight();
+            y += nightCard.Height + S(14);
             dlist.Location = new Point(0, y);
             dlist.Size = new Size(p.Width, Math.Max(S(80), p.Height - y));
         }

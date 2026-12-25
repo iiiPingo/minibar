@@ -396,6 +396,15 @@ namespace Minibar
     class NightScheduleCard : MbControl
     {
         public event Action SettingsChanged;
+        public event Action ModesChanged;        // dark mode / night light switches and their options
+        public event Action WarmthDragged;       // while the warmth slider is held
+        public event Action NightLightSettingsClicked;
+        string[] lightNotes = new string[0];
+        bool offerWindowsButton;
+        string trayNote;
+        readonly SpringFloat darkSwitch = new SpringFloat(30f, 0.003f), lightSwitch = new SpringFloat(30f, 0.003f);
+        SmoothScroller scroller;
+        int contentH;
         public bool IsDragging => dragSlider != null;
         public void DragSliderForTest(string key, int pct, bool release)
         {
@@ -427,7 +436,24 @@ namespace Minibar
             fPill = Theme.Ui(9f);
             SetStyle(ControlStyles.Selectable, true);
             fsSwitch.Snap(st.NightFullscreen ? 1f : 0f);
+            darkSwitch.Snap(st.DarkMode ? 1f : 0f);
+            lightSwitch.Snap(st.NightLight ? 1f : 0f);
+            scroller = new SmoothScroller(this, () => contentH - Height) { S = v => S(v) };
+            scroller.Scrolled += Invalidate;
         }
+
+        // lines under the Night light choice, and the line about the tray
+        public void SetModeNotes(string[] light, bool windowsButton, string tray)
+        {
+            light = light ?? new string[0];
+            if (light.SequenceEqual(lightNotes) && windowsButton == offerWindowsButton && tray == trayNote) return;
+            lightNotes = light; offerWindowsButton = windowsButton; trayNote = tray;
+            UpdateHeight();
+            LayoutChanged?.Invoke();
+            Invalidate();
+        }
+
+        bool Scheduling => st.NightDim || st.DarkMode || st.NightLight;   // times, fade and pause only matter then
 
         public void SetDisplays(IReadOnlyList<DisplayInfo> list)
         {
@@ -454,17 +480,29 @@ namespace Minibar
         {
             get
             {
-                int row1H = WrapFade ? S(30) + S(12) + S(28) : S(30);
-                int perRows = ShowPerScreenRows ? S(10) + displays.Count * S(32) : 0;
-                int fullH = WrapFullscreenStatus ? S(38) + S(10) + S(26) : S(38);
-                return S(16) + row1H + S(16) + S(30) + perRows + S(14) + 1 + S(14) + fullH + S(16);
+                int h = S(16);
+                if (Scheduling)
+                {
+                    h += WrapFade ? S(30) + S(12) + S(28) : S(30);
+                    if (st.NightDim) h += S(16) + S(30) + (ShowPerScreenRows ? S(10) + displays.Count * S(32) : 0);
+                    h += S(14) + 1 + S(14) + (WrapFullscreenStatus ? S(38) + S(10) + S(26) : S(38)) + S(14) + 1 + S(14);
+                }
+                h += S(38) + (st.DarkMode && st.DarkOwn ? S(36) : 0) + S(12) + S(38);
+                if (st.NightLight)
+                    h += (st.LightOwn ? S(36) : 0) + S(36) + (st.NightLightWindows ? 0 : S(34)) + lightNotes.Length * S(22) + (offerWindowsButton ? S(34) : 0);
+                if (trayNote != null) h += S(30);
+                return h + S(16);
             }
         }
 
+        // the card never takes the whole page: past this it scrolls
+        public int MaxHeight = int.MaxValue;
+
         public void UpdateHeight()
         {
-            int h = PreferredHeight;
-            if (Height != h) { Height = h; LayoutChanged?.Invoke(); }
+            contentH = PreferredHeight + S(2);
+            int h = Math.Min(PreferredHeight, MaxHeight);
+            if (Height != h) { Height = h; scroller.Fit(); LayoutChanged?.Invoke(); }
         }
 
         int CardW => Math.Max(S(240), Width - S(12));
@@ -484,9 +522,11 @@ namespace Minibar
             int cw = CardW;
             var rf = new RectangleF(0.5f, 0.5f, cw - 1, Height - S(2));
             Surface.DrawCard(g, rf, S(12), s);
+            g.SetClip(new Rectangle(0, 1, cw, Math.Max(1, Height - S(3))));
 
-            int x0 = S(20), right = cw - S(20), y = S(16);
-
+            int x0 = S(20), right = cw - S(20), y = S(16) - scroller.Value;
+            if (Scheduling)
+            {
             int cx = x0;
             TextRenderer.DrawText(g, "From", fBody, new Rectangle(cx, y, S(38), S(28)), Theme.Sub, Ux.L);
             cx += S(40);
@@ -523,6 +563,8 @@ namespace Minibar
                 y += S(30);
             }
 
+            if (st.NightDim)
+            {
             y += S(16);
 
             int perW = ShowPerScreenToggle ? TextW(g, st.NightPerScreen ? "One level for all" : "Set per screen", fSmall) + S(20) : 0;
@@ -564,6 +606,7 @@ namespace Minibar
                     y += S(32);
                 }
             }
+            }
 
             y += S(14);
             g.DrawLine(Surface.Pen(Theme.Divider, Math.Max(1f, s)), x0, y, right, y);
@@ -580,7 +623,123 @@ namespace Minibar
                 DrawStatusRight(g, x0, y + S(38) + S(10), right, Ux.L);
             else
                 DrawStatusRight(g, x0 + S(296), y + S(7), right, Ux.R);
+            y += WrapFullscreenStatus ? S(38) + S(10) + S(26) : S(38);
+            y += S(14);
+            g.DrawLine(Surface.Pen(Theme.Divider, Math.Max(1f, s)), x0, y, right, y);
+            y += 1 + S(14);
+            }
+
+            // ---- dark mode
+            SwitchRow(g, x0, y, right, "dark", darkSwitch, st.DarkMode, "Dark mode", "Windows and your apps go dark at night", st.DarkOwn);
+            y += S(38);
+            if (st.DarkMode && st.DarkOwn) { OwnTimes(g, x0 + S(48), y + S(8), "dstart", st.DarkStart, "dend", st.DarkEnd); y += S(36); }
+            y += S(12);
+
+            // ---- night light
+            SwitchRow(g, x0, y, right, "light", lightSwitch, st.NightLight, "Night light", "Warmer colours at night", st.LightOwn);
+            y += S(38);
+            if (st.NightLight)
+            {
+                int ix = x0 + S(48);
+                if (st.LightOwn) { OwnTimes(g, ix, y + S(8), "lstart", st.LightStart, "lend", st.LightEnd); y += S(36); }
+                int px = ix;
+                px += Pill(g, px, y + S(8), "type:custom", "Custom night light", !st.NightLightWindows) + S(8);
+                Pill(g, px, y + S(8), "type:windows", "Windows Night light", st.NightLightWindows);
+                y += S(36);
+                if (!st.NightLightWindows)
+                {
+                    TextRenderer.DrawText(g, "Warmth", fBody, new Rectangle(ix, y + S(4), S(70), S(28)), Theme.Text, Ux.L);
+                    var wt = new Rectangle(ix + S(76), y + S(16), Math.Max(S(60), right - S(56) - (ix + S(76))), S(4));
+                    DrawSlider(g, wt, st.NightWarmth, "warmth", right - S(48), y + S(4), S(48));
+                    y += S(34);
+                }
+                foreach (var line in lightNotes)
+                {
+                    TextRenderer.DrawText(g, line, fSmall, new Rectangle(ix, y + S(2), Math.Max(S(40), right - ix), S(20)), Theme.Sub, Ux.L | TextFormatFlags.EndEllipsis);
+                    y += S(22);
+                }
+                if (offerWindowsButton) { Pill(g, ix, y + S(4), "nlopen", "Open Windows settings", false); y += S(34); }
+            }
+            if (trayNote != null)
+                TextRenderer.DrawText(g, trayNote, fSmall, new Rectangle(x0, y + S(8), right - x0, S(20)), Theme.Dim, Ux.C | TextFormatFlags.EndEllipsis);
+            g.ResetClip();
+            scroller.DrawBar(g);
         }
+
+        void SwitchRow(Graphics g, int x, int y, int right, string id, SpringFloat spring, bool on, string title, string hint, bool own)
+        {
+            var sw = new RectangleF(x, y + S(3), S(38), S(20));
+            Surface.DrawSwitch(g, sw, spring.Update(on ? 1f : 0f, this), hoverId == id ? 1f : 0f, downId == id ? 1f : 0f, true, false, s);
+            TextRenderer.DrawText(g, title, fBody, new Rectangle(x + S(48), y, S(200), S(20)), Theme.Text, Ux.L);
+            TextRenderer.DrawText(g, hint, fSmall, new Rectangle(x + S(48), y + S(20), S(270), S(18)), Theme.Dim, Ux.L);
+            hits.Add(Tuple.Create(new Rectangle(x, y, S(240), S(38)), id));
+            if (!on) return;
+            int w = TextW(g, "Own times", fPill) + S(20);
+            Pill(g, right - w, y + S(4), id + "own", "Own times", own);
+        }
+
+        int Pill(Graphics g, int x, int y, string id, string label, bool sel)
+        {
+            var r = new Rectangle(x, y, TextW(g, label, sel ? fSemi : fPill) + S(20), S(26));
+            bool hov = hoverId == id, prs = downId == id;
+            float bounce = prs ? Math.Max(1f, s * 0.8f) : 0f;
+            var rf = new RectangleF(r.X, r.Y + bounce, r.Width, r.Height - bounce);
+            if (sel) Surface.DrawAccentFill(g, rf, S(6), s, hov ? 1f : 0f, prs ? 1f : 0f);
+            else Surface.DrawSecondaryButton(g, rf, S(6), s, hov ? 1f : 0f, prs ? 1f : 0f);
+            TextRenderer.DrawText(g, label, sel ? fSemi : fPill, Rectangle.Round(rf), sel ? Theme.OnAccent : Theme.Text, Ux.C);
+            hits.Add(Tuple.Create(r, id));
+            return r.Width;
+        }
+
+        void OwnTimes(Graphics g, int x, int y, string a, string from, string b, string to)
+        {
+            TextRenderer.DrawText(g, "From", fBody, new Rectangle(x, y, S(38), S(28)), Theme.Sub, Ux.L);
+            x += S(40);
+            x += DrawTimeStepper(g, x, y, a, from) + S(10);
+            TextRenderer.DrawText(g, "to", fBody, new Rectangle(x, y, S(18), S(28)), Theme.Sub, Ux.C);
+            DrawTimeStepper(g, x + S(24), y, b, to);
+        }
+
+        string Time(string which) => which == "start" ? st.NightStart : which == "end" ? st.NightEnd
+            : which == "dstart" ? st.DarkStart : which == "dend" ? st.DarkEnd : which == "lstart" ? st.LightStart : st.LightEnd;
+
+        void SetTime(string which, string v)
+        {
+            if (which == "start") st.NightStart = v; else if (which == "end") st.NightEnd = v;
+            else if (which == "dstart") st.DarkStart = v; else if (which == "dend") st.DarkEnd = v;
+            else if (which == "lstart") st.LightStart = v; else st.LightEnd = v;
+            // new times: work out what should be on now
+            st.DarkDone = 0; st.LightDone = 0;
+            Invalidate();
+            if (which == "start" || which == "end") SettingsChanged?.Invoke();
+            ModesChanged?.Invoke();
+        }
+
+        void Refit() { UpdateHeight(); LayoutChanged?.Invoke(); Invalidate(); ModesChanged?.Invoke(); }
+
+        // test hook: what a click on a switch or pill does
+        public void ClickForTest(string id) => Press(id);
+
+        bool Press(string id)
+        {
+            if (id == "dark") { st.DarkMode = !st.DarkMode; st.DarkDone = 0; }
+            else if (id == "light") { st.NightLight = !st.NightLight; st.LightDone = 0; }
+            else if (id == "darkown") { st.DarkOwn = !st.DarkOwn; st.DarkDone = 0; }
+            else if (id == "lightown") { st.LightOwn = !st.LightOwn; st.LightDone = 0; }
+            else if (id == "type:custom" || id == "type:windows") st.NightLightWindows = id == "type:windows";
+            else if (id == "nlopen") { NightLightSettingsClicked?.Invoke(); return true; }
+            else return false;
+            st.Save();
+            Refit();
+            return true;
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            scroller.Wheel(e.Delta, S(64));
+        }
+        protected override void OnResize(EventArgs e) { base.OnResize(e); scroller?.Fit(); }
 
         void DrawStatusRight(Graphics g, int left, int y, int right, TextFormatFlags align)
         {
@@ -598,7 +757,7 @@ namespace Minibar
             }
             else
             {
-                string note = !string.IsNullOrEmpty(statusText) ? statusText : "Runs while Minibar is open in the tray";
+                string note = !string.IsNullOrEmpty(statusText) ? statusText : trayNote != null ? "" : "Runs while Minibar is open in the tray";
                 Color nc = !string.IsNullOrEmpty(statusText) ? Theme.Sub : Theme.Dim;
                 TextRenderer.DrawText(g, note, fSmall, new Rectangle(left, y + S(2), Math.Max(S(40), right - left), S(20)), nc, align);
             }
@@ -678,6 +837,13 @@ namespace Minibar
             if (sl == null) return;
             int tLeft = sl.Item1.X + S(8), tWidth = Math.Max(1, sl.Item1.Width - S(16));
             int pct = DisplayMath.Clamp((int)Math.Round((x - tLeft) * 100.0 / tWidth));
+            if (key == "warmth")
+            {
+                st.NightWarmth = pct;
+                Invalidate();
+                if (dragSlider != null) WarmthDragged?.Invoke(); else { st.Save(); ModesChanged?.Invoke(); }
+                return;
+            }
             if (key == "") st.NightLevel = pct;
             else st.NightLevels[key] = pct;
             Invalidate();
@@ -686,7 +852,7 @@ namespace Minibar
 
         void OpenTimeMenu(string which, Rectangle anchor)
         {
-            string cur = which == "start" ? st.NightStart : st.NightEnd;
+            string cur = Time(which);
             var entries = new List<PopupItem>();
             for (int min = 0; min < 1440; min += 30)
             {
@@ -695,12 +861,7 @@ namespace Minibar
                 {
                     Text = label,
                     Selected = label == cur,
-                    Click = () =>
-                    {
-                        if (which == "start") st.NightStart = label; else st.NightEnd = label;
-                        Invalidate();
-                        SettingsChanged?.Invoke();
-                    }
+                    Click = () => SetTime(which, label)
                 });
             }
             var m = new PopupMenu(s, entries, maxVisibleRows: 9, minWidthPx: Math.Max(anchor.Width + S(44), S(112)));
@@ -712,6 +873,7 @@ namespace Minibar
         {
             base.OnMouseDown(e);
             Focus();
+            if (scroller.MouseDown(e)) return;
             if (e.Button != MouseButtons.Left) return;
             var sl = SliderAt(e.Location);
             if (sl != null)
@@ -724,25 +886,20 @@ namespace Minibar
             string id = HitAt(e.Location);
             downId = id;
             if (id == null) return;
-            if (id == "start:dec" || id == "start:inc")
+            if (id.EndsWith(":dec") || id.EndsWith(":inc"))
             {
-                DimSchedule.TryParseTime(st.NightStart, out int m);
-                st.NightStart = DimSchedule.FormatTime(DimSchedule.StepTime(m, id.EndsWith("inc") ? 15 : -15));
-                Invalidate(); SettingsChanged?.Invoke();
+                string which = id.Substring(0, id.Length - 4);
+                DimSchedule.TryParseTime(Time(which), out int m);
+                SetTime(which, DimSchedule.FormatTime(DimSchedule.StepTime(m, id.EndsWith("inc") ? 15 : -15)));
             }
-            else if (id == "end:dec" || id == "end:inc")
-            {
-                DimSchedule.TryParseTime(st.NightEnd, out int m);
-                st.NightEnd = DimSchedule.FormatTime(DimSchedule.StepTime(m, id.EndsWith("inc") ? 15 : -15));
-                Invalidate(); SettingsChanged?.Invoke();
-            }
-            else if (id == "start:pick" || id == "end:pick")
+            else if (id.EndsWith(":pick"))
             {
                 downId = null;
                 if (PopupMenu.ShouldSwallowTrigger(this, id)) return;
                 var r = hits.First(h => h.Item2 == id).Item1;
-                OpenTimeMenu(id.StartsWith("start") ? "start" : "end", r);
+                OpenTimeMenu(id.Substring(0, id.Length - 5), r);
             }
+            else if (Press(id)) { }
             else if (id.StartsWith("fade:"))
             {
                 if (int.TryParse(id.Substring(5), out int fm)) { st.NightFadeMin = fm; Invalidate(); SettingsChanged?.Invoke(); }
@@ -769,6 +926,7 @@ namespace Minibar
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (scroller.MouseMove(e)) return;
             if (dragSlider != null) { SetSliderPct(dragSlider, e.X); return; }
             var sl = SliderAt(e.Location);
             string h = sl != null ? "slider:" + sl.Item2 : HitAt(e.Location);
@@ -779,6 +937,7 @@ namespace Minibar
         {
             base.OnMouseUp(e);
             if (downId != null) { downId = null; Invalidate(); }
+            if (scroller.MouseUp(e)) return;
             if (dragSlider != null) { var k = dragSlider; dragSlider = null; Capture = false; SetSliderPct(k, e.X); }
         }
 

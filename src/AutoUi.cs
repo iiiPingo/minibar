@@ -25,6 +25,9 @@ namespace Minibar
         NoteLine keepLine, keepOffer;
         Action layoutKeep;
 
+        // closing hides to the tray for anything that only works from there
+        bool StaysInTray => st.KeepUpdated || NightModes.Any(st);
+
         static TimeSpan NewJitter() => TimeSpan.FromSeconds(new Random().Next(30, 300));
         bool WindowShown => Visible && WindowState != FormWindowState.Minimized;
 

@@ -53,6 +53,13 @@ namespace Minibar
         public bool NightPerScreen = false;              // nightperscreen=1
         public readonly Dictionary<string, int> NightLevels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // nightscreen.<key>=0..100
         public bool NightFullscreen = false;             // nightfullscreen=1
+        // dark mode and night light: their own switches, on the night schedule's times unless "Own times"
+        public bool DarkMode, DarkOwn, NightLight, LightOwn;   // darkmode= darkown= nightlight= lightown=
+        public string DarkStart = "22:00", DarkEnd = "07:00", LightStart = "22:00", LightEnd = "07:00";
+        public bool NightLightWindows;                   // nightlighttype=windows|custom (default custom)
+        public int NightWarmth = 50;                     // nightwarmth=0..100 (custom night light)
+        public long DarkDone, LightDone;                 // the start / end time already acted on (ticks)
+        public bool NightLightOurs;                      // Minibar switched Windows Night light on
         public bool SyncBrightness = false;              // syncbright=1
         public bool AutoSyncTheme = false;               // autosynctheme=1
         public bool SmoothUi = true;                     // smoothui=1/0 (default on)
@@ -107,6 +114,19 @@ namespace Minibar
                     else if (k.Equals("nightperscreen", StringComparison.OrdinalIgnoreCase)) s.NightPerScreen = v == "1";
                     else if (k.StartsWith("nightscreen.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) { if (int.TryParse(v, out int sl)) s.NightLevels[k.Substring(12)] = DisplayMath.Clamp(sl); }
                     else if (k.Equals("nightfullscreen", StringComparison.OrdinalIgnoreCase)) s.NightFullscreen = v == "1";
+                    else if (k.Equals("darkmode", StringComparison.OrdinalIgnoreCase)) s.DarkMode = v == "1";
+                    else if (k.Equals("darkown", StringComparison.OrdinalIgnoreCase)) s.DarkOwn = v == "1";
+                    else if (k.Equals("nightlight", StringComparison.OrdinalIgnoreCase)) s.NightLight = v == "1";
+                    else if (k.Equals("lightown", StringComparison.OrdinalIgnoreCase)) s.LightOwn = v == "1";
+                    else if (k.Equals("darkstart", StringComparison.OrdinalIgnoreCase)) { if (DimSchedule.TryParseTime(v, out int m)) s.DarkStart = DimSchedule.FormatTime(m); }
+                    else if (k.Equals("darkend", StringComparison.OrdinalIgnoreCase)) { if (DimSchedule.TryParseTime(v, out int m)) s.DarkEnd = DimSchedule.FormatTime(m); }
+                    else if (k.Equals("lightstart", StringComparison.OrdinalIgnoreCase)) { if (DimSchedule.TryParseTime(v, out int m)) s.LightStart = DimSchedule.FormatTime(m); }
+                    else if (k.Equals("lightend", StringComparison.OrdinalIgnoreCase)) { if (DimSchedule.TryParseTime(v, out int m)) s.LightEnd = DimSchedule.FormatTime(m); }
+                    else if (k.Equals("nightlighttype", StringComparison.OrdinalIgnoreCase)) s.NightLightWindows = v.Equals("windows", StringComparison.OrdinalIgnoreCase);
+                    else if (k.Equals("nightwarmth", StringComparison.OrdinalIgnoreCase)) { if (int.TryParse(v, out int nw)) s.NightWarmth = DisplayMath.Clamp(nw); }
+                    else if (k.Equals("darkdone", StringComparison.OrdinalIgnoreCase)) { long.TryParse(v, out s.DarkDone); }
+                    else if (k.Equals("lightdone", StringComparison.OrdinalIgnoreCase)) { long.TryParse(v, out s.LightDone); }
+                    else if (k.Equals("nightlightours", StringComparison.OrdinalIgnoreCase)) s.NightLightOurs = v == "1";
                     else if (k.Equals("syncbright", StringComparison.OrdinalIgnoreCase)) s.SyncBrightness = v == "1";
                     else if (k.Equals("autosynctheme", StringComparison.OrdinalIgnoreCase)) s.AutoSyncTheme = v == "1";
                     else if (k.Equals("smoothui", StringComparison.OrdinalIgnoreCase)) s.SmoothUi = v != "0";
@@ -123,6 +143,8 @@ namespace Minibar
             Accent = o.Accent; Theme = o.Theme; MinimizeToTray = o.MinimizeToTray; BrightnessTray = o.BrightnessTray; TrayPos = o.TrayPos; CheckUpdates = o.CheckUpdates; StartMenu = o.StartMenu;
             NightDim = o.NightDim; NightStart = o.NightStart; NightEnd = o.NightEnd; NightFadeMin = o.NightFadeMin;
             NightLevel = o.NightLevel; NightPerScreen = o.NightPerScreen; NightFullscreen = o.NightFullscreen; SyncBrightness = o.SyncBrightness;
+            DarkMode = o.DarkMode; DarkOwn = o.DarkOwn; NightLight = o.NightLight; LightOwn = o.LightOwn; NightLightWindows = o.NightLightWindows; NightWarmth = o.NightWarmth;
+            DarkStart = o.DarkStart; DarkEnd = o.DarkEnd; LightStart = o.LightStart; LightEnd = o.LightEnd;
             AutoSyncTheme = o.AutoSyncTheme; SmoothUi = o.SmoothUi; SidebarCollapsed = o.SidebarCollapsed;
             AutoUpdate.Clear(); foreach (var a in o.AutoUpdate) AutoUpdate.Add(a);
             KeepUpdated = o.KeepUpdated; KeepOfferDone = o.KeepOfferDone;
@@ -158,6 +180,19 @@ namespace Minibar
                 sb.AppendLine("nightlevel=" + DisplayMath.Clamp(NightLevel));
                 sb.AppendLine("nightperscreen=" + (NightPerScreen ? "1" : "0"));
                 sb.AppendLine("nightfullscreen=" + (NightFullscreen ? "1" : "0"));
+                sb.AppendLine("darkmode=" + (DarkMode ? "1" : "0"));
+                sb.AppendLine("darkown=" + (DarkOwn ? "1" : "0"));
+                sb.AppendLine("darkstart=" + DarkStart);
+                sb.AppendLine("darkend=" + DarkEnd);
+                sb.AppendLine("nightlight=" + (NightLight ? "1" : "0"));
+                sb.AppendLine("nightlighttype=" + (NightLightWindows ? "windows" : "custom"));
+                sb.AppendLine("nightwarmth=" + NightWarmth);
+                sb.AppendLine("lightown=" + (LightOwn ? "1" : "0"));
+                sb.AppendLine("lightstart=" + LightStart);
+                sb.AppendLine("lightend=" + LightEnd);
+                if (DarkDone != 0) sb.AppendLine("darkdone=" + DarkDone);
+                if (LightDone != 0) sb.AppendLine("lightdone=" + LightDone);
+                if (NightLightOurs) sb.AppendLine("nightlightours=1");
                 sb.AppendLine("syncbright=" + (SyncBrightness ? "1" : "0"));
                 sb.AppendLine("autosynctheme=" + (AutoSyncTheme ? "1" : "0"));
                 sb.AppendLine("smoothui=" + (SmoothUi ? "1" : "0"));

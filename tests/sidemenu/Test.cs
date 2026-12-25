@@ -40,6 +40,12 @@ static class SideTest
             else
             {
                 Console.WriteLine("Minibar side menu tests in " + home);
+                if (args.Length > 0 && args[0] == "night")   // just the night card; args[1]: pictures
+                {
+                    NightCard(args.Length > 1 ? args[1] : null);
+                    Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
+                    return fail == 0 ? 0 : 1;
+                }
                 if (args.Length > 0 && args[0] == "tray")   // just the tray, startup and Keep my apps updated; args[1]: pictures
                 {
                     V230();
@@ -62,6 +68,7 @@ static class SideTest
                 TrayRestore();
                 V300();
                 KeepUpdated(null);
+                NightCard(null);
                 Console.WriteLine();
                 Console.WriteLine(fail == 0 ? "ALL " + pass + " PASSED" : fail + " FAILED, " + pass + " passed");
                 code = fail == 0 ? 0 : 1;
@@ -826,6 +833,50 @@ static class SideTest
             Ok(w3.IsDisposed, "--exit closes one that started hidden");
         }
         finally { if (!w3.IsDisposed) w3.Dispose(); var s5 = Settings.Load(); s5.BrightnessTray = false; s5.Save(); }
+    }
+
+    // ---------------------------------------------------------------- 3.1.0: dark mode and night light on the Displays page
+    static void NightCard(string shots)
+    {
+        var s = Settings.Load(); s.NightDim = false; s.DarkMode = false; s.NightLight = false; s.CheckUpdates = false; s.Save();
+        var w = new MainWindow(s) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) };
+        void Settle() { for (int i = 0; i < 30; i++) { System.Threading.Thread.Sleep(15); Application.DoEvents(); } }
+        void Shot(string name)
+        {
+            if (shots == null) return;
+            Directory.CreateDirectory(shots);
+            Settle();
+            using (var b = new Bitmap(w.Width, w.Height)) { w.DrawToBitmap(b, new Rectangle(Point.Empty, w.Size)); b.Save(Path.Combine(shots, name + ".png")); }
+        }
+        try
+        {
+            w.Show(); w.ShowPageForTest(2); w.SetDisplaysForTest(FakeDisplays()); Settle();
+            var card = w.NightCardForTest;
+            bool Clear() => card.Visible && card.Bottom <= w.DisplaysForTest.Top && w.DisplaysForTest.Height >= 80;
+            Ok(Clear() && card.Height < 200, "all off: only the two new switches, above the screens (" + card.Height + ")");
+            Ok(!w.SettingsForTest.DarkMode && !w.SettingsForTest.NightLight, "both start off");
+            Shot("night-off");
+            card.ClickForTest("dark"); Settle();
+            Ok(w.SettingsForTest.DarkMode && Settings.Load().DarkMode && !w.SettingsForTest.NightDim, "dark mode on its own, saved");
+            Ok(TrayRules.CloseHides(false, true), "it keeps Minibar in the tray");
+            card.ClickForTest("light"); card.ClickForTest("darkown"); Settle();
+            Ok(Clear(), "with options open the card still leaves the screens room");
+            Shot("night-custom");
+            card.ClickForTest("type:windows"); Settle();
+            Ok(Clear() && w.SettingsForTest.NightLightWindows, "Windows Night light chosen");
+            w.ToggleNightScheduleForTest(true); Settle();
+            Ok(Clear() && card.Height <= card.MaxHeight && card.PreferredHeight > card.Height, "everything on: it stops growing and scrolls (" + card.Height + " of " + card.PreferredHeight + ")");
+            Shot("night-all");
+            w.Height = w.Height + 500; Settle();
+            Shot("night-tall");
+        }
+        finally
+        {
+            w.ToggleNightScheduleForTest(false);
+            w.Dispose();
+            var back = Settings.Load(); back.DarkMode = back.NightLight = back.NightDim = back.NightLightWindows = back.DarkOwn = false; back.Save();
+            try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\Minibar-Sandbox", false); } catch { }
+        }
     }
 
     // ---------------------------------------------------------------- 3.1.0: Keep my apps updated

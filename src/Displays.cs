@@ -492,6 +492,40 @@ namespace Minibar
             return map;
         }
 
+        // ---- which screens are in HDR (a gamma tint can't be used there)
+        [StructLayout(LayoutKind.Sequential)] struct COLOR_INFO { public HEADER header; public uint value, colorEncoding, bitsPerColorChannel; }
+        [StructLayout(LayoutKind.Sequential)] struct COLOR_INFO2 { public HEADER header; public uint value, colorEncoding, bitsPerColorChannel, activeColorMode; }
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref COLOR_INFO req);
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref COLOR_INFO2 req);
+
+        public static HashSet<string> HdrDevices()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint np, out uint nm) != 0) return set;
+                var paths = new PATH_INFO[np]; var modes = new MODE_INFO[nm];
+                if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero) != 0) return set;
+                for (int i = 0; i < np; i++)
+                {
+                    var p = paths[i];
+                    var src = new SOURCE_NAME { header = new HEADER { type = 1, size = Marshal.SizeOf(typeof(SOURCE_NAME)), adapterId = p.source.adapterId, id = p.source.id } };
+                    if (DisplayConfigGetDeviceInfo(ref src) != 0 || string.IsNullOrEmpty(src.viewGdiDeviceName)) continue;
+                    var two = new COLOR_INFO2 { header = new HEADER { type = 15, size = Marshal.SizeOf(typeof(COLOR_INFO2)), adapterId = p.target.adapterId, id = p.target.id } };
+                    bool hdr;
+                    if (DisplayConfigGetDeviceInfo(ref two) == 0) hdr = two.activeColorMode == 2;   // Windows 11 24H2 and later
+                    else
+                    {
+                        var one = new COLOR_INFO { header = new HEADER { type = 9, size = Marshal.SizeOf(typeof(COLOR_INFO)), adapterId = p.target.adapterId, id = p.target.id } };
+                        hdr = DisplayConfigGetDeviceInfo(ref one) == 0 && (one.value & 2) != 0;
+                    }
+                    if (hdr) set.Add(src.viewGdiDeviceName);
+                }
+            }
+            catch (Exception ex) { Log.Crash(ex); }
+            return set;
+        }
+
         public class Found { public DisplayInfo Info; public IntPtr HMonitor; public string DevicePath; }
 
         // every active display. Runs on the display worker thread, switched to per-monitor DPI awareness

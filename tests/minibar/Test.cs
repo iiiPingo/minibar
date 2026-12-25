@@ -307,6 +307,7 @@ static partial class Test
         DisplayService.NoHardwareWritesForTest = true; // never change a real screen
         DisplayService.NoHardwareScansForTest = true;
         if (args.Length > 0 && args[0] == "auto") return Auto();
+        if (args.Length > 0 && args[0] == "night") return Night();
         if (args.Length > 1 && args[0] == "e2e") return E2E(args[1]);
         if (args.Length > 1 && args[0] == "render") return Render(args[1]);
 
@@ -396,6 +397,7 @@ static partial class Test
         Stage2(home);
         PolishTests(home);
         Auto();   // Keep my apps updated (also alone: "auto")
+        Night();  // dark mode and night light (also alone: "night")
 
         try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\Minibar-Sandbox", false); } catch { }
         try { Directory.Delete(home, true); } catch { }

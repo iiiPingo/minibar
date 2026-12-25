@@ -14,6 +14,13 @@ NEW IN 3.1.0: Keep my apps updated
 - Each app's Auto switch now leaves that app out when you turn it off.
 - Start Minibar with Windows now works without the brightness slider.
 
+ALSO IN 3.1.0: Dark mode and night light on a timer
+- Two new switches on the Displays page, both off by default, each working on
+  its own, on the night schedule's times or their own.
+- Dark mode turns Windows and your apps dark at night and light in the morning.
+- Night light warms the colours: Custom night light (Minibar's own, with a
+  warmth slider) or Windows Night light.
+
 NEW IN 3.0.4: App logos always show
 - Logos on the Updates page no longer go missing depending on which tab you opened first.
 
