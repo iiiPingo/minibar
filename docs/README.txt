@@ -1,6 +1,18 @@
-MINIBAR 3.0.2
+MINIBAR 3.1.0
 Home for your drink apps: Blend (beta), Echoa, Fizz, Juice, Pour, Pulp and Refill
 in one window.
+
+NEW IN 3.1.0: Keep my apps updated
+- A new switch in Settings, off by default. Minibar checks every 6 hours and
+  installs updates for your apps and itself.
+- A closed app is updated right away and stays closed. A running one waits until
+  you close it, or until you've been away for 10 minutes with nothing fullscreen
+  and no sound playing. It comes back the way it was running.
+- One tray note after a round. Click it to see what's new or go back.
+- Downloads are checked against what GitHub published. A new version that closes
+  right after starting is swapped back for the old one.
+- Each app's Auto switch now leaves that app out when you turn it off.
+- Start Minibar with Windows now works without the brightness slider.
 
 NEW IN 3.0.4: App logos always show
 - Logos on the Updates page no longer go missing depending on which tab you opened first.
