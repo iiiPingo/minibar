@@ -24,6 +24,13 @@ namespace Minibar
         public bool CheckUpdates = true;                // checkupdates=0 turns the GitHub check off
         public bool StartMenu = true;                    // startmenu=0: no Start menu shortcuts (Windows search)
         public DateTime LastCheck = DateTime.MinValue;   // lastcheck= (UTC ticks)
+        public bool KeepUpdated = false;                 // keepupdated=1: check in the background and install by itself
+        public bool KeepOfferDone = false;               // keepoffer=1: the one-time offer on the Updates page was answered
+        public string UpdateNote = "";                   // updnote=Refill,Fizz: a tray note still to be shown
+        // noauto.<App>=1: he switched that app's Auto off, so "Keep my apps updated" leaves it alone
+        public readonly HashSet<string> NoAuto = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // fail.<App>= tag|tries|lastcheck|reason of a background update that didn't go through
+        public readonly Dictionary<string, string> Fails = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         // auto.<App>=1: install that app's updates by itself when Minibar finds them (off by default)
         public readonly HashSet<string> AutoUpdate = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // rel.<App>= the last release Minibar saw on GitHub, so opening Minibar doesn't ask GitHub every time
@@ -82,6 +89,11 @@ namespace Minibar
                     else if (k.Equals("startmenu", StringComparison.OrdinalIgnoreCase)) s.StartMenu = v != "0";
                     else if (k.Equals("lastcheck", StringComparison.OrdinalIgnoreCase)) { if (long.TryParse(v, out long t) && t > 0 && t < DateTime.MaxValue.Ticks) s.LastCheck = new DateTime(t, DateTimeKind.Utc); }
                     else if (k.StartsWith("auto.", StringComparison.OrdinalIgnoreCase)) { if (v == "1") s.AutoUpdate.Add(k.Substring(5)); }
+                    else if (k.StartsWith("noauto.", StringComparison.OrdinalIgnoreCase)) { if (v == "1") s.NoAuto.Add(k.Substring(7)); }
+                    else if (k.StartsWith("fail.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) s.Fails[k.Substring(5)] = v;
+                    else if (k.Equals("keepupdated", StringComparison.OrdinalIgnoreCase)) s.KeepUpdated = v == "1";
+                    else if (k.Equals("keepoffer", StringComparison.OrdinalIgnoreCase)) s.KeepOfferDone = v == "1";
+                    else if (k.Equals("updnote", StringComparison.OrdinalIgnoreCase)) s.UpdateNote = v;
                     else if (k.StartsWith("rel.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) s.Releases[k.Substring(4)] = v;
                     else if (k.StartsWith("path.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) s.Located[k.Substring(5)] = v;
                     else if (k.StartsWith("run.", StringComparison.OrdinalIgnoreCase) && v.Length > 0) s.RunCmd[k.Substring(4)] = v;
@@ -113,6 +125,8 @@ namespace Minibar
             NightLevel = o.NightLevel; NightPerScreen = o.NightPerScreen; NightFullscreen = o.NightFullscreen; SyncBrightness = o.SyncBrightness;
             AutoSyncTheme = o.AutoSyncTheme; SmoothUi = o.SmoothUi; SidebarCollapsed = o.SidebarCollapsed;
             AutoUpdate.Clear(); foreach (var a in o.AutoUpdate) AutoUpdate.Add(a);
+            KeepUpdated = o.KeepUpdated; KeepOfferDone = o.KeepOfferDone;
+            NoAuto.Clear(); foreach (var a in o.NoAuto) NoAuto.Add(a);
             Located.Clear(); foreach (var kv in o.Located) Located[kv.Key] = kv.Value;
             RunCmd.Clear(); foreach (var kv in o.RunCmd) RunCmd[kv.Key] = kv.Value;
             Skip.Clear(); foreach (var kv in o.Skip) Skip[kv.Key] = kv.Value;
@@ -150,6 +164,11 @@ namespace Minibar
                 sb.AppendLine("navcollapsed=" + (SidebarCollapsed ? "1" : "0"));
                 if (LastCheck > DateTime.MinValue) sb.AppendLine("lastcheck=" + LastCheck.Ticks);
                 foreach (var a in AutoUpdate.OrderBy(k => k)) sb.AppendLine("auto." + a + "=1");
+                foreach (var a in NoAuto.OrderBy(k => k)) sb.AppendLine("noauto." + a + "=1");
+                foreach (var kv in Fails.OrderBy(k => k.Key)) sb.AppendLine("fail." + kv.Key + "=" + kv.Value);
+                sb.AppendLine("keepupdated=" + (KeepUpdated ? "1" : "0"));
+                if (KeepOfferDone) sb.AppendLine("keepoffer=1");
+                if (UpdateNote.Length > 0) sb.AppendLine("updnote=" + UpdateNote);
                 foreach (var kv in Releases.OrderBy(k => k.Key)) sb.AppendLine("rel." + kv.Key + "=" + kv.Value);
                 foreach (var kv in Located.OrderBy(k => k.Key)) sb.AppendLine("path." + kv.Key + "=" + kv.Value);
                 foreach (var kv in RunCmd.OrderBy(k => k.Key)) sb.AppendLine("run." + kv.Key + "=" + kv.Value);

@@ -574,8 +574,34 @@ namespace Minibar
             try { return Native.DescendantsOf(a.Pids).Count > 0; } catch { return false; }
         }
 
-        // force-closes the app and anything it started (Pour's yt-dlp, Fizz's PresentMon), then clears its tray icon
-        public static void Stop(AppInfo a)
+        // can the background close it and start it again without any admin prompt?
+        public static bool QuietOk(AppInfo a, List<int> pids)
+        {
+            if (!a.Def.NeedsAdmin) return pids.All(Native.CanTerminate);
+            return a.Def.TaskName != null && a.Exe != null && a.Def.ExitSince != null && FileVer(a.Exe) >= a.Def.ExitSince
+                && TaskQuery(a.Def.TaskName, out _) == 0;
+        }
+
+        // the args for starting it without a window: its start-with-Windows command, else the one it would write
+        public static string QuietArgs(AppInfo a)
+        {
+            string cmd = RunValue(a.Def.RunName);
+            return cmd != null && SameFile(ExeFromCommand(cmd), a.Exe) ? ArgsFromCommand(cmd) : a.Def.RunArgs;
+        }
+
+        // Start from the background: no admin prompt (it fails instead), and a window that was open comes back without focus
+        public static void StartQuiet(AppInfo a, string args, bool showWindow, bool minimized)
+        {
+            if (a.Exe == null) throw new InvalidOperationException("Minibar can't find " + a.Def.Name + ".exe.");
+            if (a.Def.TaskName != null && TaskQuery(a.Def.TaskName, out _) == 0
+                && Run("schtasks.exe", "/Run /TN \"" + a.Def.TaskName + "\"", out string o) == 0) return;
+            if (showWindow) Presence.StartNoFocus(a.Exe, args, minimized);
+            else Process.Start(new ProcessStartInfo(a.Exe, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(a.Exe) })?.Dispose();
+        }
+
+        // force-closes the app and anything it started (Pour's yt-dlp, Fizz's PresentMon), then clears its tray icon.
+        // quiet: never an admin prompt (NeedsAdminException instead).
+        public static void Stop(AppInfo a, bool quiet = false)
         {
             // the processes right now: the last scan can be 1.5 s old
             var pids = PidsNow(a);
@@ -595,6 +621,7 @@ namespace Minibar
                     {
                         // only for an exe whose manifest demands admin. Fizz 1.1+ is asInvoker and its hub accepts
                         // --exit from a non-admin process, so it never gets here: no prompt for a clean close.
+                        if (quiet) throw new NeedsAdminException(a.Def.Name);
                         RunElevated(a.Exe, "--exit", Path.GetDirectoryName(a.Exe));
                     }
                     for (int i = 0; i < 40 && StillRunning(pids); i++) System.Threading.Thread.Sleep(100);
@@ -611,6 +638,7 @@ namespace Minibar
             // only a process Minibar isn't allowed to close (running as admin) gets the admin prompt
             if (StillRunning(pids) && (a.Def.NeedsAdmin || pids.Any(p => !Native.CanTerminate(p))))
             {
+                if (quiet) throw new NeedsAdminException(a.Def.Name);
                 RunElevated("taskkill.exe", args);
                 for (int i = 0; i < 30 && StillRunning(pids); i++) System.Threading.Thread.Sleep(100);
             }

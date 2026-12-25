@@ -18,6 +18,7 @@ namespace Minibar
         public string Problem;    // null = fine; otherwise why there's nothing to show ("Not on GitHub yet", "Offline", ...)
         public string Body;       // release notes from GitHub (already fetched in releases/latest)
         public DateTime Checked;
+        public string Digest;     // "sha256:<hex>" of the asset in AssetUrl, from GitHub; null = GitHub gave none
 
         public Version Ver => Updater.ParseVersion(Tag);
         public string PageUrl => "https://github.com/iiiPingo/" + Repo + "/releases" + (Tag != null ? "/tag/" + Uri.EscapeDataString(Tag) : "");
@@ -40,7 +41,7 @@ namespace Minibar
             return sb.ToString();
         }
 
-        // rel.<App>= repo|tag|asset url|asset name|published|problem|body
+        // rel.<App>= repo|tag|asset url|asset name|published|problem|body|digest (older lines stop earlier)
         public string Pack() => string.Join("|", new[]
         {
             (Repo ?? "").Replace("|", "/"),
@@ -49,7 +50,8 @@ namespace Minibar
             (AssetName ?? "").Replace("|", "/"),
             (Published ?? "").Replace("|", "/"),
             (Problem ?? "").Replace("|", "/"),
-            PackBody(Body)
+            PackBody(Body),
+            (Digest ?? "").Replace("|", "/")
         });
         public static Release Unpack(string s)
         {
@@ -59,12 +61,20 @@ namespace Minibar
             return new Release
             {
                 Repo = N(p[0]), Tag = N(p[1]), AssetUrl = N(p[2]), AssetName = N(p[3]), Published = N(p[4]), Problem = N(p[5]),
-                Body = p.Length > 6 ? UnpackBody(p[6]) : null
+                Body = p.Length > 6 ? UnpackBody(p[6]) : null,
+                Digest = p.Length > 7 ? N(p[7]) : null
             };
         }
     }
 
     enum UpdState { Unknown, UpToDate, Available, Ahead, NoVersion, NotOnGitHub, Problem }
+
+    // a background update that stopped before touching anything: he came back, the switch went off... Not a failure.
+    class NotNowException : OperationCanceledException { public NotNowException(string why = "Not now.") : base(why) { } }
+    // it would have needed an admin prompt, which the background never shows
+    class NeedsAdminException : NotNowException { public NeedsAdminException(string app) : base(app + " needs admin to close.") { } }
+    // the new version didn't stay up: the old one is back and running, and this version shouldn't be tried again
+    class UpdateCrashedException : Exception { public UpdateCrashedException(string m) : base(m) { } }
 
     static class Updater
     {
@@ -78,7 +88,11 @@ namespace Minibar
         public static Func<string, string, Action<int>, string> DownloadOverride;
         public static string SelfArgsExtra = "";                     // " --tray" while Minibar is hidden in the tray
         public static Action<string, string> SelfStartOverride;      // (exe, args); throw to test a failed start
+        public static Func<AppInfo, List<int>> PidsOverride;        // stand-ins for a running app
+        public static Action<AppInfo> StopOverride;
+        public static Action<AppInfo, string> StartOverride;
 #pragma warning restore CS0649
+        public static int StayMs = 8000;                             // how long a restarted app has to stay up
 
         static readonly object installGate = new object();
 
@@ -275,10 +289,39 @@ namespace Minibar
                 ?? urls.FirstOrDefault(u => Name(u).Equals(app + ".exe", StringComparison.OrdinalIgnoreCase));
             r.AssetUrl = pick;
             r.AssetName = pick == null ? null : Name(pick);
+            r.Digest = pick == null ? null : AssetDigest(json, pick);
             if (r.Tag == null) r.Problem = "GitHub's answer had no version.";
         }
 
+        // the "digest" of exactly this asset: of the innermost {...} that holds its browser_download_url
+        static string AssetDigest(string json, string url)
+        {
+            var open = new Stack<int>();
+            for (int i = 0; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (c == '"') { for (i++; i < json.Length && json[i] != '"'; i++) if (json[i] == '\\') i++; }
+                else if (c == '{') open.Push(i);
+                else if (c == '}' && open.Count > 0)
+                {
+                    int from = open.Pop();
+                    string obj = json.Substring(from, i - from + 1);
+                    if (!Regex.Matches(obj, "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"").Cast<Match>().Any(m => UnescapeJson(m.Groups[1].Value) == url)) continue;
+                    var d = Regex.Match(obj, "\"digest\"\\s*:\\s*\"(sha256:[0-9a-fA-F]{64})\"");
+                    return d.Success ? d.Groups[1].Value.ToLowerInvariant() : null;
+                }
+            }
+            return null;
+        }
+
         // ------------------------------------------------------------ downloading
+        public static bool DigestMatches(string file, string digest)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var f = File.OpenRead(file))
+                return string.Equals("sha256:" + BitConverter.ToString(sha.ComputeHash(f)).Replace("-", ""), digest, StringComparison.OrdinalIgnoreCase);
+        }
+
         static string Download(string url, string dir, string name, Action<int> pct)
         {
             if (DownloadOverride != null) return DownloadOverride(url, dir, pct);
@@ -338,6 +381,8 @@ namespace Minibar
             string name = rel.AssetName ?? (d.Name + ".zip");
             string file = Download(rel.AssetUrl, work, name, p => progress("Downloading " + p + "%"));
             progress("Checking…");
+            if (rel.Digest != null && !DigestMatches(file, rel.Digest))
+                throw new Exception("The download doesn't match what GitHub published, so nothing was changed.");
             string payload;
             if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
@@ -440,7 +485,9 @@ namespace Minibar
         }
 
         // ------------------------------------------------------------ installing
-        public static void Install(AppInfo a, Action<string> progress)
+        // quiet: a background install, which never shows an admin prompt and never takes focus.
+        // go(running, pids): asked once the download is in, right before anything is touched.
+        public static void Install(AppInfo a, Action<string> progress, bool quiet = false, Func<bool, List<int>, bool> go = null)
         {
             var rel = a.Rel;
             if (a.Exe == null) throw new Exception("Minibar can't find " + a.Def.Name + ".exe.");
@@ -457,7 +504,7 @@ namespace Minibar
                     var got = Apps.FileVer(Path.Combine(payload, a.Def.Name + ".exe"));
                     if (have.Major + have.Minor + Math.Max(0, have.Build) > 0 && got.Major + got.Minor + Math.Max(0, got.Build) > 0 && got < have)
                         throw new Exception("The release on GitHub is older than the " + a.Def.Name + " you have, so nothing was changed.");
-                    Apply(a, payload, progress, "v" + (Apps.VersionText(a.Exe) ?? "unknown"), null);
+                    Apply(a, payload, progress, "v" + (Apps.VersionText(a.Exe) ?? "unknown"), null, quiet, go);
                 }
                 finally { try { if (Directory.Exists(work)) Directory.Delete(work, true); } catch { } }
             }
@@ -465,7 +512,8 @@ namespace Minibar
 
         // copies payload over the app's folder with a backup; any failure puts every file back.
         // removeOnSuccess: files to delete after copying (a rollback removes what the update had added)
-        static void Apply(AppInfo a, string payload, Action<string> progress, string backupLabel, List<string> removeOnSuccess)
+        static void Apply(AppInfo a, string payload, Action<string> progress, string backupLabel, List<string> removeOnSuccess,
+            bool quiet = false, Func<bool, List<int>, bool> go = null)
         {
             string appDir = Path.GetDirectoryName(a.Exe);
             var files = Files(payload);
@@ -473,22 +521,34 @@ namespace Minibar
             // the release's <App>.exe goes in under the name the exe really has ("Pulp (2).exe"), or the update changes nothing
             string Dest(string rel) => Path.Combine(appDir, RealName(rel, a));
 
-            var pids = Apps.PidsNow(a);
+            var pids = PidsOverride != null ? PidsOverride(a) : Apps.PidsNow(a);
             bool wasRunning = pids.Count > 0;
-            string args = Apps.RestartArgs(a);
+            if (go != null && !go(wasRunning, pids)) throw new NotNowException();
+            // how it's running now, so it can come back the same way
+            bool shown = false, minimized = false;
+            if (quiet && wasRunning) Presence.OpenWindow(pids, out shown, out minimized);
+            string args = !quiet ? Apps.RestartArgs(a) : shown ? "" : Apps.QuietArgs(a);
+            void Start()
+            {
+                if (StartOverride != null) StartOverride(a, args);
+                else if (quiet) Apps.StartQuiet(a, args, shown, minimized);
+                else Apps.Start(a, args);
+            }
             if (wasRunning)
             {
                 progress("Closing " + a.Def.Name + "…");
                 a.Pids = pids;
-                Apps.Stop(a);
+                if (StopOverride != null) StopOverride(a); else Apps.Stop(a, quiet);
             }
+            string bdir = null;
+            var backed = new List<string>();
+            var created = new List<string>();
+            bool installed = false, started = true;
             try
             {
                 WaitUnlocked(a.Exe);
                 progress("Installing…");
-                string bdir = Path.Combine(BackupRoot, a.Def.Name, DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Safe(backupLabel));
-                var backed = new List<string>();
-                var created = new List<string>();
+                bdir = Path.Combine(BackupRoot, a.Def.Name, DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Safe(backupLabel));
                 var removedBackedUp = new List<string>();
                 try
                 {
@@ -527,16 +587,34 @@ namespace Minibar
                     try { Directory.Delete(bdir, true); } catch { }
                     throw new Exception("The update didn't go through, so " + a.Def.Name + " was put back as it was. (" + ex.Message + ")" + (undo != null ? " " + undo : ""));
                 }
-                Prune(a.Def.Name, 3);
+                installed = true;
             }
             finally
             {
                 if (wasRunning)
                 {
                     progress("Starting " + a.Def.Name + "…");
-                    try { Apps.Start(a, args); } catch (Exception ex) { Log.Crash(ex); }
+                    try { Start(); }
+                    catch (OperationCanceledException ex) { started = false; Log.Crash(ex); }   // he said no at the admin prompt
+                    catch (Exception ex) { Log.Crash(ex); }
                 }
             }
+            // an update (not a Restore) of a running app: it has to stay up, or the old version comes back.
+            // Any running copy counts, so an app that hands over to one that's already open is fine.
+            if (installed && wasRunning && started && removeOnSuccess == null)
+            {
+                Thread.Sleep(StayMs);
+                if ((PidsOverride != null ? PidsOverride(a) : Apps.PidsNow(a)).Count == 0)
+                {
+                    progress("Undoing…");
+                    WaitUnlocked(a.Exe);
+                    string undo = Restore(Dest, bdir, backed, created);
+                    if (undo == null) try { Directory.Delete(bdir, true); } catch { }
+                    try { Start(); } catch (Exception ex) { Log.Crash(ex); }
+                    throw new UpdateCrashedException("The new " + a.Def.Name + " closed right after starting, so the old version was put back." + (undo != null ? " " + undo : ""));
+                }
+            }
+            Prune(a.Def.Name, 3);
         }
 
         static string Safe(string s) => Regex.Replace(s ?? "", @"[^\w.\-]", "_");
@@ -659,7 +737,7 @@ namespace Minibar
         // ------------------------------------------------------------ Minibar updating itself
         // A running exe can be renamed but not overwritten: the running exe -> Minibar.old.exe, the new one in under the
         // SAME name (so "Minibar (1).exe" and his shortcuts keep working), start it, quit. If starting fails, everything goes back.
-        public static void SelfUpdate(AppInfo self, Action<string> progress)
+        public static void SelfUpdate(AppInfo self, Action<string> progress, Func<bool> go = null)
         {
             var rel = self.Rel;
             if (rel?.AssetUrl == null) throw new Exception("There's nothing to download.");
@@ -673,6 +751,7 @@ namespace Minibar
                     string payload = Prepare(self.Def, rel, work, progress);
                     string exe = self.Exe, dir = Path.GetDirectoryName(exe), old = Path.Combine(dir, "Minibar.old.exe");
                     var plan = SelfFiles(payload, exe);
+                    if (go != null && !go()) throw new NotNowException();
                     progress("Installing…");
                     try { if (File.Exists(old)) File.Delete(old); } catch { }
                     if (File.Exists(old)) old = Path.Combine(dir, "Minibar.old-" + DateTime.Now.Ticks + ".exe");
