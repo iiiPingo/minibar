@@ -16,16 +16,16 @@ namespace Minibar
         public const string ExitArg = "--exit";
 
         public static bool IconShown(bool brightness, bool inTray) => brightness || inTray;
-        public static bool CloseHides(bool brightness) => brightness;
+        public static bool CloseHides(bool brightness, bool keepUpdated = false) => brightness || keepUpdated;
         public static bool Parked(Rectangle window) => window.X <= -30000 || window.Y <= -30000;
-        public static bool StartHidden(string[] args, bool brightness) => brightness && args != null && args.Contains(HiddenArg, StringComparer.OrdinalIgnoreCase);
+        public static bool StartHidden(string[] args) => args != null && args.Contains(HiddenArg, StringComparer.OrdinalIgnoreCase);
         public static bool WantsExit(string[] args) => args != null && args.Contains(ExitArg, StringComparer.OrdinalIgnoreCase);
 
-        public static void Apply(Settings st, bool on, string exe)
+        // the slider only; "Start Minibar with Windows" has its own switch
+        public static void Apply(Settings st, bool on)
         {
             st.BrightnessTray = on;
             st.Save();
-            try { TrayStartup.Set(on, exe); } catch (Exception ex) { Log.Crash(ex); }
         }
     }
 
@@ -51,13 +51,13 @@ namespace Minibar
                 using (var k = Registry.CurrentUser.OpenSubKey(KeyPath, true)) k?.DeleteValue(ValueName, false);
         }
 
-        public static void Sync(bool trayOn, string exe)
+        // an entry that points at an exe that's gone follows this one
+        public static void Sync(string exe)
         {
             try
             {
                 string v = Value();
                 if (v == null) return;
-                if (!trayOn) { Set(false, exe); return; }
                 string path = Apps.ExeFromCommand(v);
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) Set(true, exe);
             }

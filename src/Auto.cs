@@ -122,7 +122,10 @@ namespace Minibar
         {
             try
             {
-                if (SHQueryUserNotificationState(out int state) == 0 && (state == 2 || state == 3 || state == 4 || state == 7)) return true;
+                int state = 0;
+                if (SHQueryUserNotificationState(out state) != 0) state = 0;
+                if (state == 1) return false;   // locked or screen saver: the lock screen is a borderless fullscreen window too
+                if (state == 2 || state == 3 || state == 4 || state == 7) return true;
                 IntPtr h = GetForegroundWindow();
                 if (h == IntPtr.Zero || (GetWindowLong(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
                 var cls = new System.Text.StringBuilder(64);

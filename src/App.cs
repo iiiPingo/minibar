@@ -53,8 +53,8 @@ namespace Minibar
                     Motion.SmoothUi = st.SmoothUi;
                     if (st.Accent.Length > 0 && Theme.TryHex(st.Accent, out var c)) Theme.SetAccent(c);
                     Theme.SetMode(Theme.ParseMode(st.Theme));
-                    TrayStartup.Sync(st.BrightnessTray, Application.ExecutablePath);
-                    w = new MainWindow(st, TrayRules.StartHidden(args, st.BrightnessTray));
+                    TrayStartup.Sync(Application.ExecutablePath);
+                    w = new MainWindow(st, TrayRules.StartHidden(args));
                 }
                 catch (Exception ex)
                 {

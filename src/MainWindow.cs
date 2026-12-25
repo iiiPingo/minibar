@@ -13,7 +13,7 @@ using System.Windows.Forms;
 
 namespace Minibar
 {
-    class MainWindow : Form
+    partial class MainWindow : Form
     {
         public const int ExpandedNavPx = 168;
         public const int CollapsedNavPx = 52;
@@ -184,6 +184,8 @@ namespace Minibar
                 warmup.Start();
             }
             UpdateWmiWatcher();
+            ShowFailReasons();
+            SyncKeep();
         }
 
         protected override void SetVisibleCore(bool value)
@@ -196,6 +198,7 @@ namespace Minibar
                 trayMax = st.Window.Width < 0;
                 UpdateTray();
                 value = false;
+                Ui(ShowNote);
             }
             base.SetVisibleCore(value);
         }
@@ -230,8 +233,9 @@ namespace Minibar
                 }
                 catch { }
             }
+            if (m.Msg == 0x0218 /* WM_POWERBROADCAST */ && m.WParam.ToInt64() == 0x12 /* PBT_APMRESUMEAUTOMATIC */) wokeAt = DateTime.UtcNow;
             if (m.Msg == 0x007E /* WM_DISPLAYCHANGE */ || m.Msg == 0x001A /* WM_SETTINGCHANGE */ || m.Msg == 0x02E0 /* WM_DPICHANGED */) DisplaysChanged();
-            if (m.Msg == 0x0112 /* WM_SYSCOMMAND */ && ((long)m.WParam & 0xFFF0) == 0xF060 /* SC_CLOSE */ && TrayRules.CloseHides(st.BrightnessTray))
+            if (m.Msg == 0x0112 /* WM_SYSCOMMAND */ && ((long)m.WParam & 0xFFF0) == 0xF060 /* SC_CLOSE */ && TrayRules.CloseHides(st.BrightnessTray, st.KeepUpdated))
             {
                 HideToTray();
                 return;
@@ -261,6 +265,7 @@ namespace Minibar
             UpdateWmiWatcher();
             if (st.CheckUpdates && DateTime.UtcNow - st.LastCheck > TimeSpan.FromHours(1)) CheckForUpdates(false);
             UpdateCheckedText();
+            ShowNoteOnOpen();
         }
 
         protected override void OnActivated(EventArgs e)
@@ -282,7 +287,7 @@ namespace Minibar
         {
             base.OnKeyDown(e);
             if (e.KeyCode == Keys.Escape && whatsNew != null && whatsNew.Visible) { whatsNew.CloseCard(); e.Handled = true; return; }
-            if (e.KeyCode == Keys.Escape) { if (TrayRules.CloseHides(st.BrightnessTray)) HideToTray(); else Close(); e.Handled = true; }
+            if (e.KeyCode == Keys.Escape) { if (TrayRules.CloseHides(st.BrightnessTray, st.KeepUpdated)) HideToTray(); else Close(); e.Handled = true; }
             else if (e.KeyCode == Keys.F5) { LookAgain(); e.Handled = true; }
             else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D5) { ShowPage(e.KeyCode - Keys.D1); e.Handled = true; }
         }
@@ -319,6 +324,7 @@ namespace Minibar
             windowClosing = true;
             Motion.FlushAll();
             timer?.Stop();
+            bgTimer?.Stop(); bgTimer?.Dispose();
             dispDebounce?.Stop();
             nightTimer?.Stop(); nightTimer?.Dispose();
             dimStepTimer?.Stop(); dimStepTimer?.Dispose();
@@ -380,6 +386,7 @@ namespace Minibar
             tray = new NotifyIcon { Text = "Minibar", ContextMenuStrip = menu };
             try { tray.Icon = new Icon(Theme.AppIcon, SystemInformation.SmallIconSize); } catch { tray.Icon = Theme.AppIcon; }
             tray.MouseClick += (o, e) => { if (e.Button == MouseButtons.Left) TrayClick(); };
+            tray.BalloonTipClicked += (o, e) => { RestoreFromTray(); ShowPage(1); };
         }
 
         void UpdateTray()
@@ -423,7 +430,7 @@ namespace Minibar
 
         void SetBrightnessTray(bool on)
         {
-            TrayRules.Apply(st, on, Application.ExecutablePath);
+            TrayRules.Apply(st, on);
             if (!on && flyout != null) flyout.CloseFlyout();
             UpdateTray();
             if (on) TrayPromote.Start();
@@ -470,6 +477,7 @@ namespace Minibar
             {
                 Rescan();
                 if (st.CheckUpdates && DateTime.UtcNow - st.LastCheck > TimeSpan.FromHours(6)) CheckForUpdates(false);
+                ShowNoteOnOpen();
             });
         }
 
@@ -1310,23 +1318,28 @@ namespace Minibar
             p.Controls.Add(brT);
             y += S(56);
 
-            var bootT = new Toggle("Start Minibar with Windows (hidden in tray)", s) { Location = new Point(0, y), Width = w, Hint = "Only with the brightness slider. Nothing opens, the icon is just there.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            bootT.On = st.BrightnessTray && TrayStartup.IsOn;
-            bootT.Enabled = st.BrightnessTray;
-            bootT.Changed += () =>
-            {
-                try { TrayStartup.Set(bootT.On, Application.ExecutablePath); } catch (Exception ex) { Log.Crash(ex); }
-                bootT.On = TrayStartup.IsOn;
-            };
-            brT.Changed += () => { SetBrightnessTray(brT.On); bootT.Enabled = brT.On; bootT.On = brT.On && TrayStartup.IsOn; };
+            bootT = new Toggle("Start Minibar with Windows (hidden in tray)", s) { Location = new Point(0, y), Width = w, Hint = "Nothing opens, Minibar just waits in the tray.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            bootT.On = TrayStartup.IsOn;
+            bootT.Changed += () => SetStartWithWindows(bootT.On);
+            brT.Changed += () => SetBrightnessTray(brT.On);
             p.Controls.Add(bootT);
             y += S(56);
 
-            var updT = new Toggle("Check for updates when Minibar opens", s) { Location = new Point(0, y), Width = w, Hint = "At most once an hour. Nothing installs unless you click Update or use Auto.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            var updT = new Toggle("Check for updates when Minibar opens", s) { Location = new Point(0, y), Width = w, Hint = "At most once an hour. Nothing installs unless you click Update, or use Auto.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             updT.On = st.CheckUpdates;
             updT.Changed += () => { st.CheckUpdates = updT.On; st.Save(); };
             p.Controls.Add(updT);
             y += S(56);
+
+            keepT = new Toggle("Keep my apps updated", s) { Location = new Point(0, y), Width = w, Hint = "Checks every 6 hours and updates apps when you're not using them.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            keepT.On = st.KeepUpdated;
+            keepT.Changed += () => SetKeepUpdated(keepT.On);
+            p.Controls.Add(keepT);
+            y += S(56);
+            keepLine = new NoteLine(s) { Location = new Point(0, y - S(4)), Size = new Size(w, S(40)), Visible = false, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            keepLine.Add("Turn it on", 96, false, () => SetStartWithWindows(true));
+            p.Controls.Add(keepLine);
+            int keepEnd = y;
 
             var smT = new Toggle("Show the apps in Windows search", s) { Location = new Point(0, y), Width = w, Hint = "Start menu shortcuts, so typing \"Pulp\" in search opens it. Off removes them.", Height = S(50), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             smT.On = st.StartMenu;
@@ -1362,7 +1375,7 @@ namespace Minibar
             y += S(62);
 
             Lbl(p, "Minibar's own files", 0, y, w, S(24), Theme.Text, fH2);
-            Lbl(p, "settings.ini and crash.log in %APPDATA%\\Minibar; old app versions in %LOCALAPPDATA%\\Minibar\\backup. Closing Minibar quits it, so nothing runs in the background (with the brightness slider on, it stays in the tray until Exit).", 0, y + S(26), w, S(58), Theme.Dim, fSmall);
+            Lbl(p, "settings.ini and crash.log in %APPDATA%\\Minibar; old app versions in %LOCALAPPDATA%\\Minibar\\backup. Closing Minibar quits it, so nothing runs in the background (with the brightness slider or Keep my apps updated on, it stays in the tray until Exit).", 0, y + S(26), w, S(58), Theme.Dim, fSmall);
             y += S(92);
             var folder = new FlatBtn("Open data folder", s) { Location = new Point(0, y), Width = S(150) };
             folder.Click += (o, e) => { try { Directory.CreateDirectory(Settings.Dir); Process.Start("explorer.exe", "\"" + Settings.Dir + "\"")?.Dispose(); } catch { } };
@@ -1376,6 +1389,20 @@ namespace Minibar
             Lbl(p, "Copies app versions and recent errors to paste in Discord", 0, y, w, S(24), Theme.Dim, fSmall);
             y += S(34);
 
+            // the line under "Keep my apps updated" only takes room while that's on
+            var below = p.Controls.Cast<Control>().Where(c => c != keepLine && c.Top >= keepEnd).Select(c => Tuple.Create(c, c.Top)).ToList();
+            int end = y;
+            layoutKeep = () =>
+            {
+                bool offer = st.KeepUpdated && !TrayStartup.IsOn;
+                keepLine.ShowButtons(offer);
+                keepLine.Line = offer ? "Closing keeps Minibar in the tray. Start with Windows is off." : "Closing the window keeps Minibar in the tray.";
+                keepLine.Visible = st.KeepUpdated;
+                int shift = st.KeepUpdated ? S(48) : 0, scrolled = body.Inner.Top;
+                foreach (var c in below) c.Item1.Top = c.Item2 + shift;
+                body.SetContentHeight(end + shift);
+                if (keepOffer != null) LayoutKeepOffer();
+            };
             body.SetContentHeight(y);
         }
 
@@ -1447,10 +1474,26 @@ namespace Minibar
             backups.Click += (o, e) => { try { Directory.CreateDirectory(Updater.BackupRoot); Process.Start("explorer.exe", "\"" + Updater.BackupRoot + "\"")?.Dispose(); } catch { } };
             p.Controls.Add(backups);
             ulist = new UpdateList(s) { Location = new Point(0, S(70)), Size = new Size(p.Width, p.Height - S(70)), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-            ulist.AutoOn = a => st.AutoUpdate.Contains(a.Def.Name);
+            ulist.AutoOn = a => AutoRules.AutoOn(st, a.Def.Name);
             ulist.SetRows(AllRows.ToList());
             ulist.Act += OnUpdateAct;
             p.Controls.Add(ulist);
+            // offered once: gone for good after either button
+            keepOffer = new NoteLine(s) { Location = new Point(0, S(70)), Size = new Size(p.Width, S(44)), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            keepOffer.Line = "Keep your apps updated by themselves?";
+            keepOffer.Add("Turn on", 90, true, () => SetKeepUpdated(true));
+            keepOffer.Add("Not now", 90, false, () => { st.KeepOfferDone = true; st.Save(); LayoutKeepOffer(); });
+            p.Controls.Add(keepOffer);
+            LayoutKeepOffer();
+        }
+
+        void LayoutKeepOffer()
+        {
+            bool show = !st.KeepUpdated && !st.KeepOfferDone;
+            var p = ulist.Parent;
+            keepOffer.Visible = show;
+            int top = S(70) + (show ? S(52) : 0);
+            ulist.SetBounds(0, top, p.Width, p.Height - top);
         }
 
         void UpdateCheckedText()
@@ -1505,11 +1548,12 @@ namespace Minibar
                         st.Releases[a.Def.Name] = r.Pack();
                         if (r.Problem == null || r.Problem == "missing") anyOk = true;
                     }
-                    if (anyOk) st.LastCheck = DateTime.UtcNow;
+                    if (anyOk) { st.LastCheck = DateTime.UtcNow; held.Clear(); }
                     foreach (var a in AllRows)
-                        if (st.Skip.TryGetValue(a.Def.Name, out var sk) && a.Rel?.Tag != null && a.Rel.Problem == null && !string.Equals(a.Rel.Tag, sk, StringComparison.OrdinalIgnoreCase))
+                        if (st.Skip.TryGetValue(a.Def.Name, out var sk) && a.Rel?.Tag != null && a.Rel.Problem == null && !AutoRules.SameVersion(a.Rel.Tag, sk))
                             st.Skip.Remove(a.Def.Name);
                     st.Save();
+                    ShowFailReasons();
                     UpdateCheckedText();
                     list.Invalidate();
                     ulist.Invalidate();
@@ -1522,9 +1566,10 @@ namespace Minibar
             });
         }
 
+        // Auto's install-right-after-a-check; with "Keep my apps updated" on, the background rules do it instead
         bool AutoMay(AppInfo a) =>
-            st.AutoUpdate.Contains(a.Def.Name) && Updater.CanUpdate(a)
-            && !(st.Skip.TryGetValue(a.Def.Name, out var sk) && string.Equals(sk, a.Rel?.Tag, StringComparison.OrdinalIgnoreCase));
+            !st.KeepUpdated && st.AutoUpdate.Contains(a.Def.Name) && Updater.CanUpdate(a)
+            && !AutoRules.Skipped(st, a.Def.Name, a.Rel?.Tag);
 
         void RunWorker(string name, Action work, Action<Exception> done)
         {
@@ -1620,10 +1665,14 @@ namespace Minibar
                     a.Updating = false;
                     Apps.ReadVersion(a, true);
                     a.Icon?.Dispose(); a.Icon = null;
-                    if (err != null) Fail(a, err);
+                    if (err != null)
+                    {
+                        if (err is UpdateCrashedException) { st.Skip[a.Def.Name] = "v" + target; st.Save(); }
+                        Fail(a, err);
+                    }
                     else
                     {
-                        if (st.Skip.Remove(a.Def.Name)) st.Save();
+                        if (st.Skip.Remove(a.Def.Name) | st.Fails.Remove(a.Def.Name)) st.Save();
                         a.Note = a.Def.Name + " updated to v" + target + ". Your settings were kept."; a.NoteUntil = DateTime.Now.AddSeconds(10); RepaintLater(10200);
                     }
                     RefreshBackups();
@@ -1664,6 +1713,7 @@ namespace Minibar
         {
             if (a.Busy != null || a.Backup == null || SelfBusy(a)) return;
             string label = a.BackupLabel ?? "the previous version";
+            string left = Apps.VersionText(a.Exe);   // the version he's going back from
             a.Busy = "Restoring…";
             a.Updating = true;
             list.Invalidate(); ulist.Invalidate();
@@ -1678,7 +1728,8 @@ namespace Minibar
                     if (err != null) Fail(a, err);
                     else
                     {
-                        if (a.Rel?.Tag != null && a.Rel.Problem == null) { st.Skip[a.Def.Name] = a.Rel.Tag; st.Save(); }
+                        string skip = a.Rel?.Tag != null && a.Rel.Problem == null ? a.Rel.Tag : left != null ? "v" + left : null;
+                        if (skip != null) { st.Skip[a.Def.Name] = skip; st.Save(); }
                         a.Note = a.Def.Name + " is back on " + label + "."; a.NoteUntil = DateTime.Now.AddSeconds(10); RepaintLater(10200);
                     }
                     RefreshBackups();
@@ -1703,7 +1754,7 @@ namespace Minibar
                 {
                     case "update": if (a.Def.Self) StartSelfUpdate(); else if (a.Queued) { a.Queued = false; list.Invalidate(); ulist.Invalidate(); } else StartInstall(a); break;
                     case "auto":
-                        if (!st.AutoUpdate.Remove(a.Def.Name)) st.AutoUpdate.Add(a.Def.Name);
+                        AutoRules.FlipAuto(st, a.Def.Name);
                         st.Save();
                         ulist.Invalidate();
                         if (AutoMay(a)) { if (a.Def.Self) StartSelfUpdate(); else StartInstall(a); }
@@ -1792,6 +1843,7 @@ namespace Minibar
                             Motion.SmoothUi = st.SmoothUi;
                             if (smoothUiToggle != null) smoothUiToggle.On = st.SmoothUi;
                             sidebarCollapsed = st.SidebarCollapsed;
+                            SyncKeep();
                             navWidthSpring.Snap(sidebarCollapsed ? CollapsedNavW : ExpandedNavW);
                             if (Theme.TryHex(st.Accent, out var col) && st.Accent.Length > 0) Theme.SetAccent(col); else Theme.SetAccent(Theme.DefaultAccent);
                             if (swatchRow != null) swatchRow.Value = Theme.Accent;
@@ -2572,6 +2624,11 @@ namespace Minibar
         public Settings SettingsForTest => st;
         public void EvaluateNightForTest() => EvaluateNightSchedule();
         public AppInfo SelfForTest => self;
+        public bool BackgroundOnForTest => bgTimer != null;
+        public NoteLine KeepLineForTest => keepLine;
+        public NoteLine KeepOfferForTest => keepOffer;
+        public Toggle KeepToggleForTest => keepT;
+        public void StartWithWindowsForTest(bool on) => SetStartWithWindows(on);
         public UpdateList UpdatesForTest => ulist;
         public FlatBtn AppsUpdateAllBtnForTest => appsUpdateAllBtn;
         public void UpdateAppsHeaderForTest() => UpdateAppsHeader();
